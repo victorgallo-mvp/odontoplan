@@ -4,10 +4,23 @@ import { round2 } from "../domain/money.js";
 import { buildScenarios, downPaymentFromPct, scenarioFromCondition, type PaymentConfig } from "../domain/payment.js";
 import { discountFactorOf, mainDeclineReason, stageFromDecisions, summarizeActionPlan } from "../domain/actionPlan.js";
 import { ITEM_DECISIONS, STAGES, type Stage } from "../domain/types.js";
+import { MODES, OPTION_KEYS, clinicDefaults, isMode, resolveOptions } from "../domain/presentation.js";
+import { explanationFor, suggestedImageKinds, treatmentGroup } from "../domain/treatments.js";
 import { generateProposalTexts } from "../ai/AiService.js";
 import type { ClinicWithSettings } from "../lib/clinic.js";
 
+/** Opções da apresentação: cada chave liga/desliga uma seção; imageIds = imagens do paciente escolhidas. */
+const optionsSchema = z
+  .object({ ...(Object.fromEntries(OPTION_KEYS.map((k) => [k, z.boolean()])) as Record<(typeof OPTION_KEYS)[number], z.ZodBoolean>), imageIds: z.array(z.string().max(40)).max(40) })
+  .partial();
+const presentationFields = {
+  mode: z.enum(MODES).optional(),
+  options: optionsSchema.nullable().optional(),
+  chiefComplaint: z.string().max(600).nullable().optional(),
+};
+
 export const createProposalSchema = z.object({
+  ...presentationFields,
   patientId: z.string().min(1),
   dentistId: z.string().min(1),
   title: z.string().min(1).max(120),
@@ -39,6 +52,7 @@ export const createProposalSchema = z.object({
 export type CreateProposalInput = z.infer<typeof createProposalSchema>;
 
 export const updateProposalSchema = z.object({
+  ...presentationFields,
   title: z.string().min(1).max(120).optional(),
   summaryText: z.string().max(5000).nullable().optional(),
   benefitsText: z.string().max(5000).nullable().optional(),
@@ -81,7 +95,38 @@ export async function getProposal(id: string, cfg: PaymentConfig) {
   const p = await prisma.proposal.findUnique({ where: { id }, include: fullInclude });
   if (!p) return null;
   const actionPlan = summarizeActionPlan(p.phases.flatMap((ph) => ph.items), discountFactorOf(p));
-  return { ...withScenarios(p, cfg), actionPlan };
+
+  // Apresentação: modo, opções efetivas, imagens do paciente, casos modelo e sugestões
+  const mode = isMode(p.mode) ? p.mode : "completo";
+  const names = p.phases.flatMap((ph) => ph.items.map((i) => i.description));
+  const groups = [...new Set(names.map(treatmentGroup))];
+  const [settings, images, cases] = await Promise.all([
+    prisma.clinicSettings.findUnique({ where: { clinicId: p.clinicId }, select: { presentationDefaults: true, logoImageId: true } }),
+    prisma.image.findMany({ where: { clinicId: p.clinicId, patientId: p.patientId, scope: "paciente" }, orderBy: { createdAt: "asc" }, select: { id: true, kind: true, caption: true, tooth: true, createdAt: true } }),
+    prisma.modelCase.findMany({ where: { clinicId: p.clinicId, active: true, consent: true, treatment: { in: groups } }, orderBy: { createdAt: "asc" } }),
+  ]);
+  const defaults = clinicDefaults(settings?.presentationDefaults);
+  const options = resolveOptions(mode, p.options, defaults);
+  const known = new Set(images.map((i) => i.id));
+  options.imageIds = options.imageIds.filter((id) => known.has(id));
+
+  return {
+    ...withScenarios(p, cfg),
+    phases: p.phases.map((ph) => ({
+      ...ph,
+      items: ph.items.map((it) => ({ ...it, group: treatmentGroup(it.description), explanation: explanationFor(it.description, it.procedure.description) })),
+    })),
+    actionPlan,
+    mode,
+    options,
+    /** false = a proposta segue o padrão da clínica (nada foi personalizado nela) */
+    customized: !!p.options,
+    clinicDefaults: defaults,
+    images,
+    modelCases: cases.filter((c) => c.beforeImageId || c.afterImageId).slice(0, 3),
+    suggestedImages: suggestedImageKinds(names),
+    logoImageId: settings?.logoImageId ?? null,
+  };
 }
 
 function withScenarios<T extends { total: number; paymentMethod: string | null; installments: number | null; downPayment: number | null }>(p: T, cfg: PaymentConfig) {
@@ -203,6 +248,9 @@ export async function createProposal(clinic: ClinicWithSettings, cfg: PaymentCon
       summaryText: texts.summary,
       benefitsText: texts.benefits,
       observations: input.observations ?? null,
+      mode: input.mode ?? "completo",
+      options: input.options ? JSON.stringify(input.options) : null,
+      chiefComplaint: input.chiefComplaint?.trim() || null,
       stageEvents: { create: { toStage: "planejamento", changedAt: now } },
     },
   });
@@ -242,6 +290,9 @@ export async function updateProposal(id: string, cfg: PaymentConfig, input: z.in
   const data: Record<string, unknown> = {};
   for (const k of ["title", "summaryText", "benefitsText", "observations"] as const) if (input[k] !== undefined) data[k] = input[k];
   if (input.validUntil) data.validUntil = new Date(input.validUntil);
+  if (input.mode) data.mode = input.mode;
+  if (input.options !== undefined) data.options = input.options ? JSON.stringify(input.options) : null;
+  if (input.chiefComplaint !== undefined) data.chiefComplaint = input.chiefComplaint?.trim() || null;
   if (input.paymentMethod || input.installments !== undefined || input.downPayment !== undefined) {
     const method = (input.paymentMethod ?? existing.paymentMethod ?? "avista") as "avista" | "cartao" | "boleto";
     const installments = input.installments ?? existing.installments ?? 1;

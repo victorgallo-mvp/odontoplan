@@ -9,6 +9,10 @@ import { fallbackClassifyProcedure } from "../ai/fallback.js";
 import { buildDashboard } from "../services/dashboard.js";
 import { buildRiskList } from "../services/risk.js";
 import { buildPricingReport } from "../services/pricing.js";
+import { buildReport } from "../services/reports.js";
+import { RECOMMENDED, clinicDefaults } from "../domain/presentation.js";
+import { defaultExplanation, treatmentGroup } from "../domain/treatments.js";
+import { isAuthEnabled, needsSetup } from "../lib/auth.js";
 import {
   createProposal,
   createProposalSchema,
@@ -35,7 +39,8 @@ const h = (fn: H) => (req: import("express").Request, res: import("express").Res
 
 api.get("/health", h(async (_req, res) => {
   const clinics = await prisma.clinic.count();
-  res.json({ ok: true, seeded: clinics > 0, clinicorp: isClinicorpConfigured(), ai: isAiEnabled(), model: isAiEnabled() ? aiModel() : null });
+  // setup = login ligado e nenhum usuário ainda: a tela de entrada pede a senha de instalação
+  res.json({ ok: true, seeded: clinics > 0, clinicorp: isClinicorpConfigured(), auth: isAuthEnabled(), setup: await needsSetup(), ai: isAiEnabled(), model: isAiEnabled() ? aiModel() : null });
 }));
 
 api.get("/clinic", h(async (_req, res) => {
@@ -44,6 +49,7 @@ api.get("/clinic", h(async (_req, res) => {
   res.json({
     ...clinic,
     paymentConfig: paymentConfigOf(clinic),
+    presentation: { defaults: clinicDefaults(clinic.settings!.presentationDefaults), recommended: RECOMMENDED },
     ai: { enabled: isAiEnabled(), model: isAiEnabled() ? aiModel() : null },
     sync: { source: isClinicorpConfigured() ? "clinicorp" : "mock", lastSyncAt: lastSync?.finishedAt ?? null },
   });
@@ -58,7 +64,9 @@ api.get("/dentists", h(async (_req, res) => {
 api.get("/procedures", h(async (req, res) => {
   const clinic = await getDefaultClinic();
   const all = req.query.all === "1";
-  res.json(await prisma.procedure.findMany({ where: { clinicId: clinic.id, ...(all ? {} : { active: true }) }, orderBy: [{ category: "asc" }, { name: "asc" }] }));
+  const rows = await prisma.procedure.findMany({ where: { clinicId: clinic.id, ...(all ? {} : { active: true }) }, orderBy: [{ category: "asc" }, { name: "asc" }] });
+  // group/defaultExplanation: o que a apresentação usa quando o serviço não tem explicação própria
+  res.json(rows.map((p) => ({ ...p, group: treatmentGroup(p.name), defaultExplanation: defaultExplanation(p.name) })));
 }));
 
 const procedureSchema = z.object({
@@ -323,6 +331,13 @@ api.post("/risk/:patientId/message", h(async (req, res) => {
     pendingTreatments: [...new Set(row.pendingTreatments.map((t) => t.name))],
   });
   res.json(result);
+}));
+
+// Relatório comercial: ?days=30|90|365|0 (0 = tudo) &dentistId=
+api.get("/reports", h(async (req, res) => {
+  const clinic = await getDefaultClinic();
+  const days = Math.min(3650, Math.max(0, Number(req.query.days ?? 90) || 0));
+  res.json(await buildReport(clinic.id, { days, dentistId: (req.query.dentistId as string | undefined) || undefined }));
 }));
 
 api.get("/pricing", h(async (_req, res) => {

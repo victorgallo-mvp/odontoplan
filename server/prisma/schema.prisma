@@ -49,6 +49,9 @@ model Clinic {
   proposals    Proposal[]
   payments     Payment[]
   planTemplates PlanTemplate[]
+  users        User[]
+  images       Image[]
+  modelCases   ModelCase[]
   syncLogs     SyncLog[]
   tombstones   ProposalTombstone[]
 
@@ -81,6 +84,12 @@ model ClinicSettings {
 
   // Kanban
   followUpAlertDays Int @default(7) @map("follow_up_alert_days")
+
+  // Apresentação ao paciente
+  /// JSON { rapido: {...}, completo: {...} } com as opções padrão de geração
+  /// (ver src/domain/presentation.ts). null = padrão recomendado.
+  presentationDefaults String? @map("presentation_defaults")
+  logoImageId          String? @map("logo_image_id")
 
   clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade)
 
@@ -137,6 +146,7 @@ model Patient {
   appointments Appointment[]
   proposals    Proposal[]
   payments     Payment[]
+  images       Image[]
 
   @@unique([clinicId, externalId])
   @@index([clinicId, name])
@@ -232,6 +242,13 @@ model Proposal {
   downPayment      Float?  @map("down_payment")
   installmentValue Float?  @map("installment_value")
   finalAmount      Float?  @map("final_amount") // total após desconto à vista / repasse de taxa
+
+  // Apresentação ao paciente
+  /// mode: "rapido" (orçamento de 1 página) | "completo" (plano didático)
+  mode           String  @default("completo")
+  /// JSON com as opções marcadas na geração (src/domain/presentation.ts). null = padrão da clínica.
+  options        String?
+  chiefComplaint String? @map("chief_complaint") // queixa principal, nas palavras do paciente
 
   // Textos da proposta — rascunho da IA, sempre editável antes de imprimir
   summaryText  String? @map("summary_text")
@@ -353,6 +370,72 @@ model PlanTemplateItem {
   procedure Procedure         @relation(fields: [procedureId], references: [id], onDelete: Cascade)
 
   @@map("plan_template_items")
+}
+
+// ── Usuários, imagens e casos modelo ─────────────────────────────────────────
+
+/// role: "admin" (gerencia usuários e configurações) | "membro"
+model User {
+  id           String    @id @default(cuid())
+  clinicId     String?   @map("clinic_id") // null até existir clínica (primeiro acesso com banco vazio)
+  name         String
+  email        String    @unique
+  passwordHash String    @map("password_hash") // scrypt: salt:hash (hex)
+  role         String    @default("membro")
+  active       Boolean   @default(true)
+  createdAt    DateTime  @default(now()) @map("created_at")
+  lastLoginAt  DateTime? @map("last_login_at")
+
+  clinic Clinic? @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@map("users")
+}
+
+/// Imagem guardada no próprio banco (dado de saúde quando é do paciente).
+/// scope: "paciente" (exame/foto de um paciente) | "clinica" (biblioteca: casos modelo, logo)
+/// kind:  "panoramica" | "periapical" | "tomografia" | "sorriso" | "intraoral" |
+///        "escaneamento" | "antes" | "depois" | "caso" | "logo"
+model Image {
+  id        String   @id @default(cuid())
+  clinicId  String   @map("clinic_id")
+  patientId String?  @map("patient_id")
+  scope     String   @default("paciente")
+  kind      String
+  caption   String?
+  tooth     String? // dente(s) da periapical, ex.: "16"
+  mimeType  String   @map("mime_type")
+  size      Int
+  data      Bytes
+  createdAt DateTime @default(now()) @map("created_at")
+
+  clinic  Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  patient Patient? @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([clinicId, patientId])
+  @@index([clinicId, scope])
+  @@map("images")
+}
+
+/// Caso modelo da clínica (antes e depois) que entra sozinho na apresentação
+/// quando o plano tem um tratamento do mesmo grupo.
+/// treatment: grupo de src/domain/treatments.ts ("implante", "ortodontia", …)
+model ModelCase {
+  id            String   @id @default(cuid())
+  clinicId      String   @map("clinic_id")
+  title         String
+  treatment     String
+  description   String?
+  beforeImageId String?  @map("before_image_id")
+  afterImageId  String?  @map("after_image_id")
+  /// A clínica declarou ter autorização por escrito do paciente para usar as fotos.
+  consent       Boolean  @default(false)
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@index([clinicId, treatment])
+  @@map("model_cases")
 }
 
 // ── Financeiro ───────────────────────────────────────────────────────────────

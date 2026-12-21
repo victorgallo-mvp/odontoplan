@@ -33,11 +33,13 @@ export interface Clinic {
   settings: ClinicSettings;
   cardFeeTiers: { installments: number; feePct: number }[];
   paymentConfig: PaymentConfig;
+  presentation: { defaults: ClinicDefaults; recommended: ClinicDefaults };
   sync: { source: "clinicorp" | "mock"; lastSyncAt: string | null };
   ai: { enabled: boolean; model: string | null };
 }
 
 export interface ClinicSettings {
+  logoImageId: string | null;
   priceAlertTolerancePct: number;
   followUpAlertDays: number;
   proposalValidityDays: number;
@@ -58,7 +60,7 @@ export interface PaymentConfig {
 }
 
 export interface Dentist { id: string; name: string; cro: string | null; specialty: string | null; color: string }
-export interface Procedure { id: string; code: string; name: string; category: Category; categoryConfirmed: boolean; basePrice: number; durationMin: number; description: string | null; active: boolean; externalId?: string | null }
+export interface Procedure { id: string; code: string; name: string; category: Category; categoryConfirmed: boolean; basePrice: number; durationMin: number; description: string | null; active: boolean; externalId?: string | null; group: string; defaultExplanation: string }
 export interface PatientLite { id: string; name: string; phone: string | null; city: string | null; birthDate: string | null; lastVisitAt: string | null; email: string | null }
 
 export interface Scenario {
@@ -75,7 +77,16 @@ export interface Scenario {
 
 export type ItemDecision = "pendente" | "aceito" | "recusado";
 export const DECISION_LABEL: Record<ItemDecision, string> = { pendente: "Pendente", aceito: "Aceito", recusado: "Recusado" };
-export interface ProposalItem { id: string; procedureId: string; description: string; toothRegion: string | null; quantity: number; referencePrice: number; unitPrice: number; total: number; decision: ItemDecision; declineReason: string | null; decidedAt: string | null; paidAt: string | null; procedure: Procedure }
+export type Mode = "rapido" | "completo";
+export type OptionKey = "complaint" | "patientImages" | "odontogram" | "phases" | "itemValues" | "duration" | "explanations" | "modelCases" | "timeline" | "payment" | "validity" | "signature";
+export type Toggles = Record<OptionKey, boolean>;
+export interface PresentationOptions extends Toggles { imageIds: string[] }
+export type ClinicDefaults = Record<Mode, Toggles>;
+export type ImageKind = "panoramica" | "periapical" | "tomografia" | "sorriso" | "intraoral" | "escaneamento" | "antes" | "depois";
+export interface PatientImage { id: string; kind: ImageKind; caption: string | null; tooth: string | null; createdAt: string }
+export interface ModelCase { id: string; title: string; treatment: string; description: string | null; beforeImageId: string | null; afterImageId: string | null; consent: boolean; active: boolean }
+export interface SessionUser { id: string; name: string; email: string; role: "admin" | "membro" }
+export interface ProposalItem { group: string; explanation: string; id: string; procedureId: string; description: string; toothRegion: string | null; quantity: number; referencePrice: number; unitPrice: number; total: number; decision: ItemDecision; declineReason: string | null; decidedAt: string | null; paidAt: string | null; procedure: Procedure }
 export interface ActionPlanBucket { count: number; value: number }
 export interface ActionPlanSummary { accepted: ActionPlanBucket; paid: ActionPlanBucket; toReceive: ActionPlanBucket; pending: ActionPlanBucket; declined: ActionPlanBucket; partial: boolean }
 export interface ProposalPayment { id: string; amount: number; method: string; installmentNumber: number; installmentsTotal: number; dueDate: string; paidAt: string | null; status: "pago" | "pendente" | "atrasado" }
@@ -115,6 +126,15 @@ export interface Proposal {
   chosenScenario: Scenario | null;
   actionPlan: ActionPlanSummary;
   payments: ProposalPayment[];
+  mode: Mode;
+  options: PresentationOptions;
+  customized: boolean;
+  clinicDefaults: ClinicDefaults;
+  chiefComplaint: string | null;
+  images: PatientImage[];
+  modelCases: ModelCase[];
+  suggestedImages: ImageKind[];
+  logoImageId: string | null;
   clinic: Pick<Clinic, "name" | "city" | "state" | "phone" | "email" | "logoUrl" | "primaryColor" | "secondaryColor">;
 }
 

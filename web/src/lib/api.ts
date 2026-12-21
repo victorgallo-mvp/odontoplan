@@ -40,7 +40,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   } catch {
     data = null;
   }
-  if (res.status === 401 && path !== "/login") {
+  if (res.status === 401 && path !== "/login" && path !== "/setup") {
     setToken(null);
     window.dispatchEvent(new Event(AUTH_EVENT));
   }
@@ -48,7 +48,30 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
+async function binary(method: string, path: string, body?: Blob): Promise<Response> {
+  const token = getToken();
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    headers: { ...(body ? { "content-type": body.type || "application/octet-stream" } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body,
+  });
+  if (res.status === 401) {
+    setToken(null);
+    window.dispatchEvent(new Event(AUTH_EVENT));
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new ApiError(data?.error ?? `Erro ${res.status}`, res.status);
+  }
+  return res;
+}
+
 export const api = {
+  /** Envia um arquivo (corpo binário) e devolve o JSON da resposta. */
+  upload: async <T>(path: string, file: Blob) => (await binary("POST", path, file)).json() as Promise<T>,
+  /** Baixa um binário protegido pela sessão (imagens). */
+  blob: async (path: string) => (await binary("GET", path)).blob(),
+  put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body),
   get: <T>(path: string) => request<T>("GET", path),
   post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
   patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body),

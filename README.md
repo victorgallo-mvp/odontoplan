@@ -31,7 +31,7 @@ semente (resultado determinístico).
 1. New Project → Deploy from GitHub repo → este repositório.
 2. No projeto, adicione um banco **PostgreSQL** (New → Database → PostgreSQL).
 3. Variables do serviço: `DATABASE_URL=${{Postgres.DATABASE_URL}}`,
-   `APP_PASSWORD=<senha de acesso>`, `CORS_ORIGIN=https://<projeto>.vercel.app`,
+   `APP_PASSWORD=<senha de instalação>`, `CORS_ORIGIN=https://<projeto>.vercel.app`,
    as três `CLINICORP_*` e, opcional, `ANTHROPIC_API_KEY`.
 4. Settings → Networking → Generate Domain. `GET /api/health` deve responder.
 
@@ -40,14 +40,15 @@ Produção usa PostgreSQL; o desenvolvimento local continua em SQLite
 pelo `DATABASE_URL` a partir do mesmo `schema.prisma`.
 
 O start roda `prisma db push` (cria/atualiza as tabelas) e sobe a API. Em
-produção o servidor **não sobe sem `APP_PASSWORD`**: o app guarda dados de
-pacientes e a senha é a única barreira de acesso.
+produção o servidor **não sobe sem `APP_PASSWORD`** (o app guarda dados de
+pacientes). Opcional: `SESSION_SECRET` para assinar as sessões com um segredo
+separado da senha de instalação.
 
 **Frontend no Vercel**: Add New Project → o mesmo repositório → Root Directory
 `web` (framework Vite) → variável `VITE_API_URL=https://<servico>.up.railway.app`
 (sem `/api`). O `web/vercel.json` cuida das rotas do React Router.
 
-Primeiro acesso: entre com a senha; com o banco vazio e o Clinicorp
+Primeiro acesso: digite a senha de instalação e crie o administrador; com o banco vazio e o Clinicorp
 configurado, a tela oferece "Importar do Clinicorp" (90 dias).
 
 ## Integração Clinicorp (real)
@@ -125,6 +126,8 @@ web/                    React + Vite + Tailwind
 | `/propostas` | Kanban com drag-and-drop (@dnd-kit), filtro por dentista, badge amarela para "Apresentada" há mais de 7 dias, motivo de perda |
 | `/propostas/:id` | Proposta em HTML editável (contentEditable), regenerar textos com IA, mover de etapa, escolher condição sugerida, imprimir/salvar PDF (A4, CSS de impressão) |
 | **Plano de ação** (modal ao clicar num cartão do Kanban ou em "Precisam de retorno" no Dashboard; também é uma aba em `/propostas/:id`) | Decisão por item (pendente / aceito / recusado com motivo) e confirmação de pagamento dos aceitos; ações em lote por fase. No Kanban a proposta com decisões misturadas aparece dividida: parte aceita em "Aceita", parte recusada em "Perdida" e o que falta decidir na etapa atual (é a única parte que arrasta). Arrastar para "Aceita"/"Perdida" decide os itens pendentes; arrastar de volta para uma etapa aberta devolve a pendente os itens não pagos |
+| **Apresentação ao paciente** (botões "Plano completo" e "Orçamento rápido" no Novo plano; "Personalizar" na proposta) | Os dois botões geram com o padrão salvo da clínica, sem tela extra. "Personalizar" abre as opções: cada uma liga uma seção real do documento (imagens do paciente, casos da clínica, queixa, odontograma, fases, valor por item ou só total, duração, explicações, cronograma, pagamento, validade, assinatura), com prévia das páginas. Opção sem dado no plano não gera seção. Rodapé com numeração "x de N" impresso nas margens |
+| `/relatorios` | Funil gerado → apresentado → aprovado → pago; aprovação por modo, com/sem imagens, forma de pagamento e faixa de desconto; procedimentos orçados × vendidos; dentistas com ticket e desconto médio; dinheiro parado e vencido |
 | `/configuracoes` | Serviços e valores de tabela, tipo de tratamento (clínico / funcional / estético, com sugestão pelo nome), regras de pagamento (entrada mínima em % ou R$, taxas do cartão) e modelos de plano |
 | `/risco` | Pacientes rankeados por score 0–100 com motivos em texto, valor parado e botão que gera mensagem de WhatsApp para copiar |
 | `/precificacao` | Destaques automáticos, aceitação por faixa de preço (quartis), por dentista, heatmap parcelas × ticket (com filtro "só implante") |
@@ -141,6 +144,20 @@ texto em `tooth_region` ("16, 26 · observação").
 
 Serviços com nome, valor ou situação editados em Configurações ficam com
 `locally_edited = true` e o sync do Clinicorp não os sobrescreve.
+
+**Imagens**: exames e fotos do paciente (panorâmica, periapical, tomografia,
+sorriso, intraoral, escaneamento, antes/depois) e a biblioteca da clínica
+(logo e casos modelo de antes e depois por tipo de tratamento) ficam no próprio
+banco (`images`), servidas só com sessão (`GET /api/images/:id`). O navegador
+reduz a imagem antes de enviar (lado maior até 2200 px) e o servidor confere o
+tipo pelo conteúdo. Caso modelo exige a confirmação de que há autorização por
+escrito do paciente.
+
+**Login**: cada pessoa entra com e-mail e senha (`users`, senha com scrypt).
+`APP_PASSWORD` é a senha de instalação: sem nenhum usuário, ela só libera criar
+o primeiro administrador; depois disso deixa de dar acesso. Administradores
+gerenciam a equipe, a marca e os casos modelo em Configurações. Sem
+`APP_PASSWORD` (uso local) o login fica desligado.
 
 ## IA (Claude API)
 
@@ -164,6 +181,10 @@ PATCH /api/proposals/:id · PATCH /api/proposals/:id/stage · PATCH /api/proposa
 GET  /api/dashboard?period=month|quarter · GET /api/risk?min= · POST /api/risk/:patientId/message
 POST /api/procedures · PATCH /api/procedures/:id · POST /api/procedures/suggest-categories · PATCH /api/settings
 GET  /api/plan-templates · POST /api/plan-templates · PATCH /api/plan-templates/:id · DELETE /api/plan-templates/:id
+POST /api/login · POST /api/setup · GET /api/me · POST /api/me/password · GET/POST /api/users · PATCH /api/users/:id
+GET/POST /api/patients/:id/images · GET/PATCH/DELETE /api/images/:id
+GET/POST /api/library/cases · PATCH/DELETE /api/library/cases/:id · POST /api/library/cases/:id/image?slot= · POST/DELETE /api/library/logo · PATCH /api/library/brand
+GET/PUT /api/presentation/defaults · GET /api/reports?days=&dentistId=
 GET  /api/pricing · POST /api/ai/classify-procedure · POST /api/sync?days=30 · GET /api/sync/logs
 ```
 

@@ -57,20 +57,23 @@ h1, h2, h3 { text-wrap: balance; }
   input, select, textarea { font-size: 16px !important; }
 }
 
-/* ── Documento da proposta ─────────────────────────────────────────────── */
-.doc { font-family: var(--font-sans); color: #1b2430; width: 210mm; min-height: 297mm; margin: 0 auto; background: #fff; }
-.doc-page { padding: 18mm 18mm 16mm; }
+/* ── Documento do paciente (proposta) ───────────────────────────────────── */
+/* Cada .doc-section é uma folha A4 na tela e começa em página nova na impressão. */
+.doc { font-family: var(--font-sans); color: #1b2430; width: 210mm; margin: 0 auto; }
+.doc-section { background: #fff; display: flex; flex-direction: column; }
 .doc h1, .doc h2, .doc .serif { font-family: var(--font-serif); }
 .doc table { width: 100%; border-collapse: collapse; }
-.doc th { text-align: left; font-weight: 500; font-size: 11px; color: #4b5563; padding: 6px 8px; border-bottom: 1px solid #cfd6dc; }
-.doc td { padding: 7px 8px; border-bottom: 1px solid #e9edf0; font-size: 12.5px; vertical-align: top; }
-.doc td.num, .doc th.num { text-align: right; }
-.doc-break { break-before: page; }
+.doc th { text-align: left; font-weight: 600; font-size: 9.5px; letter-spacing: 0.06em; text-transform: uppercase; color: #6b7685; padding: 6px 8px; border-bottom: 1px solid #cfd6dc; }
+.doc td { padding: 8px; border-bottom: 1px solid #e9edf0; font-size: 12.5px; vertical-align: top; }
+.doc td.num, .doc th.num { text-align: right; white-space: nowrap; }
+.doc .kicker { font-size: 10px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; }
 .avoid-break { break-inside: avoid; }
 
 @media screen {
   /* --doc-zoom: ajustado pela página da proposta para a folha A4 caber em telas estreitas */
-  .doc { box-shadow: 0 2px 24px rgb(27 36 48 / 0.12); margin-bottom: 48px; zoom: var(--doc-zoom, 1); }
+  .doc { zoom: var(--doc-zoom, 1); margin-bottom: 48px; }
+  .doc-section { padding: 15mm 16mm 12mm; min-height: 297mm; box-shadow: 0 2px 24px rgb(27 36 48 / 0.12); margin-bottom: 20px; }
+  .doc-footer { margin-top: auto; }
 }
 
 @page { size: A4; margin: 0; }
@@ -78,8 +81,14 @@ h1, h2, h3 { text-wrap: balance; }
   html, body { background: #fff !important; }
   .no-print { display: none !important; }
   body * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .doc { width: auto; min-height: 0; box-shadow: none; margin: 0; }
-  .doc-page { padding: 16mm 16mm 14mm; }
+  .bg-paper:has(.doc) { background: #fff !important; } /* fundo da tela não vai para o papel */
+  .doc { width: auto; margin: 0; }
+  .doc thead { display: table-row-group; } /* cabeçalho da tabela não se repete solto na página seguinte */
+  .doc tr.keep-with-previous { break-before: avoid; }
+  .doc-section { display: block; break-before: page; }
+  .doc-section:first-child { break-before: auto; }
+  /* o rodapé de cada folha sai pelas margens da página (com numeração), ver PropostaDoc */
+  .doc-footer { display: none; }
   .editable { background: transparent !important; box-shadow: none !important; }
   .editable:empty { display: none; }
   .doc section:has(> .editable:empty) { display: none; }

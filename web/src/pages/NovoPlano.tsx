@@ -4,8 +4,11 @@ import { api } from "../lib/api";
 import { useClinic } from "../lib/clinic";
 import { ageFrom, brl, relativeDays } from "../lib/format";
 import { parseTeeth, regionNote, toothFillsOf } from "../lib/teeth";
-import { CATEGORIES, CATEGORY_COLOR, CATEGORY_LABEL, type Category, type Dentist, type PatientLite, type PaymentMethod, type PlanTemplate, type Procedure, type Scenario } from "../lib/types";
-import { Badge, Button, Card, Field, Input, Select, cx, useToast } from "../components/ui";
+import { MODE_LABEL, suggestedKinds, type DocContext } from "../lib/presentation";
+import { CATEGORIES, CATEGORY_COLOR, CATEGORY_LABEL, type Category, type Dentist, type Mode, type ModelCase, type PatientImage, type PatientLite, type PaymentMethod, type PlanTemplate, type Procedure, type Scenario, type Toggles } from "../lib/types";
+import { Badge, Button, Card, Field, Input, Modal, Select, cx, useToast } from "../components/ui";
+import { GenerateOptions } from "../components/GenerateOptions";
+import { ImagePicker } from "../components/ImagePicker";
 import { Odontograma, OdontogramaLegend, ToothPicker } from "../components/Odontograma";
 
 type Sim = { scenarios: Scenario[]; minDownPayment: number; minDownPaymentPct: number; downPayment: number };
@@ -42,6 +45,13 @@ export default function NovoPlano() {
   const [saving, setSaving] = useState(false);
   const [toothFor, setToothFor] = useState<{ phaseKey: string; itemKey: string } | null>(null);
   const [templates, setTemplates] = useState<PlanTemplate[]>([]);
+  // Apresentação: imagens do paciente, queixa e (só se o dentista abrir "Personalizar") opções próprias
+  const [images, setImages] = useState<PatientImage[]>([]);
+  const [imageIds, setImageIds] = useState<string[]>([]);
+  const [complaint, setComplaint] = useState("");
+  const [cases, setCases] = useState<ModelCase[]>([]);
+  const [customize, setCustomize] = useState<{ mode: Mode; toggles: Toggles } | null>(null);
+  const [custom, setCustom] = useState<Partial<Record<Mode, Toggles>>>({});
 
   useEffect(() => {
     api.get<Procedure[]>("/procedures").then(setProcedures);
@@ -50,7 +60,16 @@ export default function NovoPlano() {
       setDentistId((cur) => cur || d[0]?.id || "");
     });
     api.get<PlanTemplate[]>("/plan-templates").then(setTemplates).catch(() => {});
+    api.get<{ cases: ModelCase[] }>("/library/cases").then((r) => setCases(r.cases)).catch(() => {});
   }, []);
+
+  // Imagens já guardadas do paciente: aparecem para escolher, mas não entram sozinhas
+  useEffect(() => {
+    setImages([]);
+    setImageIds([]);
+    if (!patient) return;
+    api.get<PatientImage[]>(`/patients/${patient.id}/images`).then(setImages).catch(() => {});
+  }, [patient]);
 
   // Busca de paciente (debounce)
   useEffect(() => {
@@ -147,7 +166,16 @@ export default function NovoPlano() {
     setPhases((ps) => [...ps, { key: nk(), name: `Fase ${n} — ${PHASE_SUGGESTIONS[Math.min(n - 1, PHASE_SUGGESTIONS.length - 1)]}`, items: [] }]);
   }
 
-  async function generate() {
+  const groups = useMemo(() => phases.flatMap((p) => p.items.map((i) => procById.get(i.procedureId)?.group ?? "outro")), [phases, procById]);
+  const suggested = useMemo(() => suggestedKinds(groups), [groups]);
+  const docCtx: DocContext = {
+    phases: phases.filter((p) => p.items.length),
+    images: images.filter((i) => imageIds.includes(i.id)),
+    modelCases: cases.filter((c) => c.active && c.consent && (c.beforeImageId || c.afterImageId) && groups.includes(c.treatment)).length,
+    hasComplaint: !!complaint.trim(),
+  };
+
+  async function generate(mode: Mode) {
     if (!patient) return toast("Selecione um paciente", "error");
     if (itemCount === 0) return toast("Adicione ao menos um procedimento", "error");
     const chosen = sim?.scenarios.find((s) => s.method === method);
@@ -162,8 +190,13 @@ export default function NovoPlano() {
         paymentMethod: method,
         installments: method === "avista" ? 1 : method === "cartao" ? cardN : ownN,
         downPayment: method === "boleto" ? (chosen?.downPayment ?? sim?.downPayment ?? sim?.minDownPayment ?? 0) : 0,
+        mode,
+        // sem "Personalizar", vale o padrão da clínica para o modo; as imagens escolhidas vão sempre
+        options: { ...(custom[mode] ?? {}), imageIds },
+        chiefComplaint: complaint.trim() || null,
       });
-      toast(res.textsSource === "ai" ? "Proposta criada com textos gerados por IA (rascunho)" : "Proposta criada com textos padrão (rascunho)");
+      setCustomize(null);
+      toast(`${MODE_LABEL[mode]} gerado. Revise os textos antes de apresentar.`);
       navigate(`/propostas/${res.id}`);
     } catch (e) {
       toast((e as Error).message, "error");
@@ -242,6 +275,9 @@ export default function NovoPlano() {
                 </Select>
               </Field>
             </div>
+            <Field label="Queixa principal (opcional)" className="mt-4" hint="Nas palavras do paciente. Aparece no início da apresentação.">
+              <Input value={complaint} onChange={(e) => setComplaint(e.target.value)} maxLength={600} placeholder="ex.: quero voltar a mastigar do lado direito e fechar o espaço da frente" />
+            </Field>
           </Card>
 
           {phases.map((phase, idx) => (
@@ -356,6 +392,13 @@ export default function NovoPlano() {
               )}
             </Card>
           ))}
+          {patient && (
+            <Card title="Imagens do paciente (opcional)" action={imageIds.length > 0 ? <Badge tone="brand">{imageIds.length} na apresentação</Badge> : undefined}>
+              <p className="-mt-2 mb-3 text-xs text-ink-2">Toque no tipo para tirar a foto ou escolher o arquivo. A panorâmica ganha página inteira no plano completo.</p>
+              <ImagePicker patientId={patient.id} images={images} onImages={setImages} selected={imageIds} onSelected={setImageIds} suggested={suggested} />
+            </Card>
+          )}
+
           <div className="flex flex-wrap gap-2">
             <Button onClick={addPhase}>+ Nova fase</Button>
             <Button variant="ghost" onClick={() => void saveAsTemplate()} disabled={itemCount === 0}>
@@ -489,10 +532,20 @@ export default function NovoPlano() {
             </div>
           </Card>
 
-          <Button variant="primary" size="lg" className="mt-4 w-full max-lg:hidden" disabled={saving || !patient || itemCount === 0} onClick={generate}>
-            {saving ? "Gerando proposta…" : "Gerar proposta"}
-          </Button>
-          <p className="mt-2 text-center text-xs text-mute">A proposta nasce "Em planejamento" e abre para edição.</p>
+          <div className="mt-4 grid gap-2 max-lg:hidden">
+            <Button variant="primary" size="lg" disabled={saving || !patient || itemCount === 0} onClick={() => void generate("completo")} title="Apresentação didática para o paciente">
+              {saving ? "Gerando…" : "Plano completo"}
+            </Button>
+            <Button size="lg" disabled={saving || !patient || itemCount === 0} onClick={() => void generate("rapido")} title="Uma página com valores e condições">
+              Orçamento rápido
+            </Button>
+          </div>
+          <p className="mt-2 text-center text-xs text-mute">
+            Os dois já saem com o padrão da clínica.{" "}
+            <button type="button" className="font-medium text-brand hover:underline" onClick={() => clinic && setCustomize({ mode: "completo", toggles: custom.completo ?? clinic.presentation.defaults.completo })}>
+              Personalizar
+            </button>
+          </p>
         </aside>
       </div>
 
@@ -502,10 +555,35 @@ export default function NovoPlano() {
           <div className="text-[11px] text-mute">Total do plano</div>
           <div className="num truncate text-lg font-semibold leading-tight">{brl(total)}</div>
         </div>
-        <Button variant="primary" disabled={saving || !patient || itemCount === 0} onClick={generate}>
-          {saving ? "Gerando…" : "Gerar proposta"}
+        <Button size="sm" disabled={saving || !patient || itemCount === 0} onClick={() => void generate("rapido")}>
+          Rápido
+        </Button>
+        <Button variant="primary" disabled={saving || !patient || itemCount === 0} onClick={() => void generate("completo")}>
+          {saving ? "Gerando…" : "Plano completo"}
         </Button>
       </div>
+
+      {customize && clinic && (
+        <Modal open onClose={() => setCustomize(null)} title="Personalizar a apresentação" width="max-w-4xl">
+          <GenerateOptions
+            mode={customize.mode}
+            onMode={(mode) => setCustomize({ mode, toggles: custom[mode] ?? clinic.presentation.defaults[mode] })}
+            toggles={customize.toggles}
+            onToggles={(toggles) => {
+              setCustomize({ ...customize, toggles });
+              setCustom((c) => ({ ...c, [customize.mode]: toggles }));
+            }}
+            ctx={docCtx}
+          />
+          <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+            <span className="mr-auto text-xs text-mute">Vale só para este plano, a não ser que você salve como padrão.</span>
+            <Button onClick={() => setCustomize(null)}>Fechar</Button>
+            <Button variant="primary" disabled={saving || !patient || itemCount === 0} onClick={() => void generate(customize.mode)}>
+              {saving ? "Gerando…" : `Gerar ${MODE_LABEL[customize.mode].toLowerCase()}`}
+            </Button>
+          </div>
+        </Modal>
+      )}
 
       {toothFor && toothItem && (
         <ToothPicker

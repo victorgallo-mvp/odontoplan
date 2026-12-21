@@ -5,12 +5,15 @@ import { useClinic } from "../lib/clinic";
 import { brl } from "../lib/format";
 import { CATEGORIES, CATEGORY_COLOR, CATEGORY_HINT, CATEGORY_LABEL, type Category, type ClinicSettings, type PlanTemplate, type Procedure } from "../lib/types";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, Select, Spinner, cx, useToast } from "../components/ui";
+import { Apresentacao, Usuarios } from "./ConfigApresentacao";
 
-type Tab = "servicos" | "pagamento" | "modelos";
+type Tab = "servicos" | "pagamento" | "modelos" | "apresentacao" | "usuarios";
 const TABS: { id: Tab; label: string }[] = [
   { id: "servicos", label: "Serviços e valores" },
   { id: "pagamento", label: "Pagamento e regras" },
   { id: "modelos", label: "Modelos de plano" },
+  { id: "apresentacao", label: "Apresentação" },
+  { id: "usuarios", label: "Usuários" },
 ];
 
 export default function Configuracoes() {
@@ -19,7 +22,7 @@ export default function Configuracoes() {
     <div className="mx-auto max-w-6xl px-4 py-5 sm:px-8 sm:py-8">
       <header className="mb-5">
         <h1 className="text-2xl font-semibold">Configurações</h1>
-        <p className="mt-1 text-sm text-ink-2">Organize os serviços, os valores de tabela, o tipo de cada tratamento, as regras de pagamento e os modelos de plano.</p>
+        <p className="mt-1 text-sm text-ink-2">Serviços e valores, regras de pagamento, modelos de plano, o que entra na apresentação do paciente e quem acessa o app.</p>
       </header>
       <div className="-mx-4 mb-5 flex gap-1 overflow-x-auto border-b border-line px-4 sm:mx-0 sm:px-0" role="tablist">
         {TABS.map((t) => (
@@ -31,6 +34,8 @@ export default function Configuracoes() {
       {tab === "servicos" && <Servicos />}
       {tab === "pagamento" && <Pagamento />}
       {tab === "modelos" && <Modelos />}
+      {tab === "apresentacao" && <Apresentacao />}
+      {tab === "usuarios" && <Usuarios />}
     </div>
   );
 }

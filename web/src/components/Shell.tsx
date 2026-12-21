@@ -51,11 +51,12 @@ const nav = [
   { to: "/propostas", label: "Propostas", icon: "☰" },
   { to: "/risco", label: "Pacientes em risco", icon: "◔" },
   { to: "/precificacao", label: "Precificação", icon: "◪" },
+  { to: "/relatorios", label: "Relatórios", icon: "◫" },
   { to: "/configuracoes", label: "Configurações", icon: "⚙" },
 ];
 
 export default function Shell() {
-  const { clinic } = useClinic();
+  const { clinic, user, logout } = useClinic();
   const location = useLocation();
   const [open, setOpen] = useState(false);
   // fecha a gaveta ao navegar
@@ -120,6 +121,17 @@ export default function Shell() {
             {clinic?.ai.enabled ? <Badge tone="green">ligada · {clinic.ai.model}</Badge> : <Badge>desligada · usando modelos padrão</Badge>}
           </div>
           <SyncPanel />
+          {user && (
+            <div className="flex items-center justify-between gap-2 border-t border-line pt-3">
+              <div className="min-w-0">
+                <div className="truncate text-[13px] font-medium text-ink">{user.name}</div>
+                <div className="truncate">{user.role === "admin" ? "Administrador" : user.email}</div>
+              </div>
+              <button type="button" onClick={logout} className="shrink-0 rounded-md px-2 py-1 text-[13px] text-ink-2 hover:bg-paper hover:text-ink">
+                Sair
+              </button>
+            </div>
+          )}
         </div>
       </aside>
       <main className="min-w-0 flex-1">

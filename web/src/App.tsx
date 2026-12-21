@@ -12,41 +12,84 @@ import Risco from "./pages/Risco";
 import Proposta from "./pages/Proposta";
 import Precificacao from "./pages/Precificacao";
 import Configuracoes from "./pages/Configuracoes";
+import Relatorios from "./pages/Relatorios";
 
+type Health = { setup?: boolean };
+
+/**
+ * Entrada no app. Com usuários cadastrados: e-mail e senha. No primeiro acesso
+ * (nenhum usuário ainda), a senha de instalação libera a criação do administrador.
+ */
 function Login() {
   const { reload } = useClinic();
-  const [password, setPassword] = useState("");
+  const [setup, setSetup] = useState<boolean | null>(null);
+  const [setupToken, setSetupToken] = useState<string | null>(null);
+  const [form, setForm] = useState({ name: "", email: "", password: "" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.get<Health>("/health").then((h) => setSetup(!!h.setup)).catch(() => setSetup(false));
+  }, []);
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const r = await api.post<{ token: string | null }>("/login", { password });
-      setToken(r.token);
-      await reload();
+      if (setupToken) {
+        const r = await api.post<{ token: string }>("/setup", { setupToken, ...form });
+        setToken(r.token);
+        await reload();
+      } else {
+        const r = await api.post<{ token?: string; setup?: boolean; setupToken?: string }>("/login", setup ? { password: form.password } : { email: form.email, password: form.password });
+        if (r.setup && r.setupToken) {
+          setSetupToken(r.setupToken);
+          setForm({ name: "", email: "", password: "" });
+        } else {
+          setToken(r.token ?? null);
+          await reload();
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível entrar");
     } finally {
       setBusy(false);
     }
   }
+
+  const creating = !!setupToken;
   return (
-    <main className="flex min-h-screen items-center justify-center p-8">
+    <main className="flex min-h-screen items-center justify-center p-6">
       <form onSubmit={submit} className="card w-full max-w-sm p-8">
         <h1 className="text-lg font-semibold">OdontoPlan</h1>
-        <p className="mt-1 text-sm text-ink-2">Digite a senha de acesso da clínica.</p>
-        <Field label="Senha" className="mt-5">
-          <Input type="password" autoFocus autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <p className="mt-1 text-sm text-ink-2">
+          {creating
+            ? "Crie o seu usuário de administrador. Depois você cadastra a equipe em Configurações."
+            : setup
+              ? "Primeiro acesso: digite a senha de instalação para criar o administrador."
+              : "Entre com o seu e-mail e senha."}
+        </p>
+        {creating && (
+          <Field label="Seu nome" className="mt-5">
+            <Input autoFocus autoComplete="name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          </Field>
+        )}
+        {(creating || setup === false) && (
+          <Field label="E-mail" className={creating ? "mt-3" : "mt-5"}>
+            <Input type="email" autoFocus={!creating} autoComplete="username" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+          </Field>
+        )}
+        <Field label={creating ? "Crie uma senha" : setup ? "Senha de instalação" : "Senha"} className={creating || setup === false ? "mt-3" : "mt-5"} hint={creating ? "Ao menos 8 caracteres." : undefined}>
+          <Input type="password" autoFocus={!!setup && !creating} autoComplete={creating ? "new-password" : "current-password"} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
         </Field>
         {error && (
           <p className="mt-2 text-sm text-rose" role="alert">
             {error}
           </p>
         )}
-        <Button variant="primary" className="mt-5 w-full" disabled={busy || !password}>
-          {busy ? "Entrando…" : "Entrar"}
+        <Button variant="primary" className="mt-5 w-full" disabled={busy || setup === null || !form.password || (creating && (!form.name || !form.email)) || (setup === false && !form.email)}>
+          {busy ? "Aguarde…" : creating ? "Criar administrador e entrar" : setup ? "Continuar" : "Entrar"}
         </Button>
       </form>
     </main>
@@ -117,6 +160,7 @@ export default function App() {
               <Route path="propostas" element={<Kanban />} />
               <Route path="risco" element={<Risco />} />
               <Route path="precificacao" element={<Precificacao />} />
+              <Route path="relatorios" element={<Relatorios />} />
               <Route path="configuracoes" element={<Configuracoes />} />
             </Route>
           </Routes>
