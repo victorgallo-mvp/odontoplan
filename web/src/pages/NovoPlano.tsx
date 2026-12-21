@@ -4,7 +4,7 @@ import { api } from "../lib/api";
 import { useClinic } from "../lib/clinic";
 import { ageFrom, brl, relativeDays } from "../lib/format";
 import { parseTeeth, regionNote, toothFillsOf } from "../lib/teeth";
-import { MODE_LABEL, suggestedKinds, type DocContext } from "../lib/presentation";
+import { MODE_LABEL, planSections, suggestedKinds, type DocContext } from "../lib/presentation";
 import { CATEGORIES, CATEGORY_COLOR, CATEGORY_LABEL, type Category, type Dentist, type Mode, type ModelCase, type PatientImage, type PatientLite, type PaymentMethod, type PlanTemplate, type Procedure, type Scenario, type Toggles } from "../lib/types";
 import { Badge, Button, Card, Field, Input, Modal, Select, cx, useToast } from "../components/ui";
 import { GenerateOptions } from "../components/GenerateOptions";
@@ -540,12 +540,22 @@ export default function NovoPlano() {
               Orçamento rápido
             </Button>
           </div>
-          <p className="mt-2 text-center text-xs text-mute">
-            Os dois já saem com o padrão da clínica.{" "}
-            <button type="button" className="font-medium text-brand hover:underline" onClick={() => clinic && setCustomize({ mode: "completo", toggles: custom.completo ?? clinic.presentation.defaults.completo })}>
-              Personalizar
-            </button>
-          </p>
+          {clinic && (
+            <div className="mt-3 rounded-lg border border-line bg-card p-3 text-xs">
+              {(["completo", "rapido"] as Mode[]).map((m) => {
+                const sections = planSections(m, custom[m] ?? clinic.presentation.defaults[m], docCtx);
+                return (
+                  <p key={m} className="mb-1.5 text-ink-2">
+                    <strong className="text-ink">{MODE_LABEL[m]}</strong>
+                    {custom[m] ? " (personalizado)" : ""}: {sections.map((x) => x.label.toLowerCase()).join(", ")} · cerca de {sections.reduce((n, x) => n + x.pages, 0)} pág.
+                  </p>
+                );
+              })}
+              <Button size="sm" className="mt-1 w-full" onClick={() => setCustomize({ mode: "completo", toggles: custom.completo ?? clinic.presentation.defaults.completo })}>
+                Personalizar o que entra
+              </Button>
+            </div>
+          )}
         </aside>
       </div>
 
@@ -576,7 +586,7 @@ export default function NovoPlano() {
             ctx={docCtx}
           />
           <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-            <span className="mr-auto text-xs text-mute">Vale só para este plano, a não ser que você salve como padrão.</span>
+            <span className="mr-auto text-xs text-mute">Depois de gerar, dá para mudar de novo em “Personalizar”, na tela da proposta.</span>
             <Button onClick={() => setCustomize(null)}>Fechar</Button>
             <Button variant="primary" disabled={saving || !patient || itemCount === 0} onClick={() => void generate(customize.mode)}>
               {saving ? "Gerando…" : `Gerar ${MODE_LABEL[customize.mode].toLowerCase()}`}

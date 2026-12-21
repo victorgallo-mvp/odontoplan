@@ -71,7 +71,7 @@ function Padrao() {
     try {
       await api.put("/presentation/defaults", draft);
       await reload();
-      toast("Padrão da apresentação salvo");
+      toast("Padrão salvo. Vale para os próximos planos e para os já criados que não foram personalizados.");
     } catch (e) {
       toast(errorText(e), "error");
     } finally {

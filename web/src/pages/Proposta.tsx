@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../lib/api";
+import { useClinic } from "../lib/clinic";
 import { brl, dateLong, phaseTitle } from "../lib/format";
 import { MODE_LABEL, type DocContext } from "../lib/presentation";
 import { STAGES, STAGE_LABEL, type Mode, type PatientImage, type Proposal, type Scenario, type Stage, type Toggles } from "../lib/types";
@@ -15,6 +16,7 @@ export default function Proposta() {
   const navigate = useNavigate();
   const toast = useToast();
   const [p, setP] = useState<Proposal | null>(null);
+  const { clinic } = useClinic();
   const [draft, setDraft] = useState<Draft>({ title: "", summaryText: null, benefitsText: null, observations: null, phases: {} });
   // "Personalizar": modo e opções desta proposta (rascunho até aplicar)
   const [custom, setCustom] = useState<{ mode: Mode; toggles: Toggles; imageIds: string[]; images: PatientImage[]; complaint: string } | null>(null);
@@ -121,15 +123,21 @@ export default function Proposta() {
     setCustom({ mode: p.mode, toggles, imageIds, images: p.images, complaint: p.chiefComplaint ?? "" });
   }
 
-  async function applyCustomize() {
+  // Aplica o que está no "Personalizar" ao documento aberto. Se as opções forem iguais
+  // ao padrão da clínica, a proposta volta a seguir o padrão (acompanha mudanças futuras);
+  // se forem diferentes, ficam gravadas só nela.
+  async function applyCustomize(close = true) {
     if (!p || !custom) return;
     setBusy("save");
     try {
-      await api.patch(`/proposals/${p.id}`, { mode: custom.mode, options: { ...custom.toggles, imageIds: custom.imageIds }, chiefComplaint: custom.complaint.trim() || null });
+      const fresh = await api.get<{ defaults: Record<Mode, Toggles> }>("/presentation/defaults");
+      const base = fresh.defaults[custom.mode];
+      const same = (Object.keys(custom.toggles) as (keyof Toggles)[]).every((k) => custom.toggles[k] === base[k]);
+      await api.patch(`/proposals/${p.id}`, { mode: custom.mode, options: same ? { imageIds: custom.imageIds } : { ...custom.toggles, imageIds: custom.imageIds }, chiefComplaint: custom.complaint.trim() || null });
       const data = await api.get<Proposal>(`/proposals/${p.id}`);
       setP(data); // os textos em edição (draft) ficam como estão
-      setCustom(null);
-      toast(`Documento atualizado: ${MODE_LABEL[custom.mode]}`);
+      if (close) setCustom(null);
+      toast(`Documento atualizado: ${MODE_LABEL[custom.mode]}${same ? " (padrão da clínica)" : " (personalizado só neste plano)"}`);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -192,7 +200,8 @@ export default function Proposta() {
           <Modal open onClose={() => setCustom(null)} title="Personalizar a apresentação" width="max-w-4xl">
             <GenerateOptions
               mode={custom.mode}
-              onMode={(mode) => setCustom({ ...custom, mode, toggles: p.clinicDefaults[mode] })}
+              onMode={(mode) => setCustom({ ...custom, mode, toggles: (clinic?.presentation.defaults ?? p.clinicDefaults)[mode] })}
+              onSavedDefault={() => void applyCustomize(false)}
               toggles={custom.toggles}
               onToggles={(toggles) => setCustom({ ...custom, toggles })}
               ctx={

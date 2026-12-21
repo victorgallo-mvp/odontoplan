@@ -10,7 +10,7 @@ import { Button, cx, useToast } from "./ui";
  * dado no plano fica desativada (não existe página em branco). A prévia lista as
  * páginas que vão sair, na ordem.
  */
-export function GenerateOptions({ mode, onMode, toggles, onToggles, ctx, children }: { mode: Mode; onMode: (m: Mode) => void; toggles: Toggles; onToggles: (t: Toggles) => void; ctx: DocContext; children?: React.ReactNode }) {
+export function GenerateOptions({ mode, onMode, toggles, onToggles, ctx, children, onSavedDefault }: { mode: Mode; onMode: (m: Mode) => void; toggles: Toggles; onToggles: (t: Toggles) => void; ctx: DocContext; children?: React.ReactNode; /** chamado depois de gravar o padrão da clínica (ex.: aplicar no documento aberto) */ onSavedDefault?: () => void }) {
   const { clinic, reload } = useClinic();
   const toast = useToast();
   const defaults = clinic?.presentation.defaults;
@@ -24,7 +24,8 @@ export function GenerateOptions({ mode, onMode, toggles, onToggles, ctx, childre
     try {
       await api.put<{ defaults: ClinicDefaults }>("/presentation/defaults", { ...defaults, [mode]: toggles });
       await reload();
-      toast(`Padrão do “${MODE_LABEL[mode]}” salvo para a clínica`);
+      toast(`Padrão do “${MODE_LABEL[mode]}” salvo. Vale para os próximos planos e para os que não foram personalizados.`);
+      onSavedDefault?.();
     } catch (e) {
       toast(e instanceof Error ? e.message : "Falha ao salvar", "error");
     }
@@ -83,13 +84,23 @@ export function GenerateOptions({ mode, onMode, toggles, onToggles, ctx, childre
         <div className="mt-3 border-t border-line pt-2 text-sm font-medium">
           cerca de {pages} {pages === 1 ? "página" : "páginas"}
         </div>
-        <div className="mt-4 flex flex-col gap-2">
-          <Button size="sm" onClick={() => void saveDefault()} disabled={sameAs(defaults?.[mode])} title="As próximas propostas neste modo já saem assim">
-            {sameAs(defaults?.[mode]) ? "Este é o padrão da clínica" : "Salvar como padrão"}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => recommended && onToggles(recommended[mode])} disabled={sameAs(recommended?.[mode])}>
-            Restaurar recomendado
-          </Button>
+        <p className="mt-3 text-xs text-ink-2">{sameAs(defaults?.[mode]) ? "Igual ao padrão da clínica." : "Diferente do padrão da clínica: vale só para este plano, a não ser que você salve como padrão."}</p>
+        <div className="mt-2 flex flex-col gap-2">
+          {!sameAs(defaults?.[mode]) && (
+            <>
+              <Button size="sm" onClick={() => void saveDefault()} title="Este plano e os próximos neste modo passam a sair assim">
+                Salvar como padrão da clínica
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => defaults && onToggles(defaults[mode])}>
+                Voltar ao padrão da clínica
+              </Button>
+            </>
+          )}
+          {!sameAs(recommended?.[mode]) && (
+            <Button size="sm" variant="ghost" onClick={() => recommended && onToggles(recommended[mode])}>
+              Usar o recomendado
+            </Button>
+          )}
         </div>
       </aside>
     </div>
