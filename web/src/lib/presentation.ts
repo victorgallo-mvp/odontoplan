@@ -139,3 +139,31 @@ export function suggestedKinds(groups: string[]): ImageKind[] {
   for (const g of new Set(groups)) for (const k of SUGGESTED[g] ?? []) if (!out.includes(k)) out.push(k);
   return out;
 }
+
+/** Opções que ficam à mão na tela do plano (as demais, em "Mais opções"). */
+export const QUICK_OPTIONS: OptionKey[] = ["itemValues", "explanations", "odontogram", "modelCases", "payment"];
+
+export interface Recommendation {
+  mode: Mode;
+  reason: string;
+  /** o que falta para a apresentação render mais (ex.: anexar a panorâmica) */
+  tips: string[];
+}
+
+const COMPLEX = new Set(["implante", "ortodontia", "estetica", "protese"]);
+const COMPLEX_LABEL: Record<string, string> = { implante: "implante", ortodontia: "ortodontia", estetica: "estética", protese: "prótese" };
+
+/** Sugestão automática, por regras: qual documento combina com este plano e o que vale acrescentar. */
+export function recommend(input: { total: number; groups: string[]; phases: number; items: number; suggestedMissing: ImageKind[]; needsTeeth: boolean }): Recommendation | null {
+  if (input.items === 0) return null;
+  const complex = [...new Set(input.groups.filter((g) => COMPLEX.has(g)))];
+  const why: string[] = [];
+  if (complex.length) why.push(`tem ${complex.map((g) => COMPLEX_LABEL[g]).join(" e ")}`);
+  if (input.total >= 2000) why.push("o valor passa de R$ 2.000");
+  if (input.phases >= 2) why.push(`são ${input.phases} fases`);
+  if (input.items >= 6) why.push(`são ${input.items} procedimentos`);
+  const tips: string[] = [];
+  if (input.suggestedMissing.length) tips.push(`anexar ${input.suggestedMissing.slice(0, 2).map((k) => KIND_LABEL[k].toLowerCase()).join(" e ")}`);
+  if (input.needsTeeth) tips.push("marcar os dentes para o odontograma");
+  return why.length ? { mode: "completo", reason: why.slice(0, 2).join(" e "), tips } : { mode: "rapido", reason: "plano simples e de valor baixo", tips: [] };
+}

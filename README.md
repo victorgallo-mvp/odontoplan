@@ -159,6 +159,14 @@ o primeiro administrador; depois disso deixa de dar acesso. Administradores
 gerenciam a equipe, a marca e os casos modelo em Configurações. Sem
 `APP_PASSWORD` (uso local) o login fica desligado.
 
+**Opções à mão no Novo plano**: o quadro "Na apresentação" traz as cinco opções
+mais usadas (valor por item, explicações, odontograma, casos da clínica,
+pagamento), valendo para os dois documentos, e uma sugestão automática por
+regras (qual documento combina com o plano e o que vale anexar). Com a IA
+ligada aparece o botão "Sugestão da IA" (`POST /api/presentation/suggest`): ela
+só escolhe entre as opções existentes e recebe apenas procedimentos, total e o
+que está disponível, nunca dados do paciente.
+
 ## IA (Claude API)
 
 `server/src/ai/AiService.ts`. Com `ANTHROPIC_API_KEY` usa a API (modelo em

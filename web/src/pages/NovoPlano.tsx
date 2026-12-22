@@ -4,7 +4,7 @@ import { api } from "../lib/api";
 import { useClinic } from "../lib/clinic";
 import { ageFrom, brl, relativeDays } from "../lib/format";
 import { parseTeeth, regionNote, toothFillsOf } from "../lib/teeth";
-import { MODE_LABEL, planSections, suggestedKinds, type DocContext } from "../lib/presentation";
+import { MODE_LABEL, OPTION_LABEL, QUICK_OPTIONS, planSections, recommend, suggestedKinds, unavailable, type DocContext } from "../lib/presentation";
 import { CATEGORIES, CATEGORY_COLOR, CATEGORY_LABEL, type Category, type Dentist, type Mode, type ModelCase, type PatientImage, type PatientLite, type PaymentMethod, type PlanTemplate, type Procedure, type Scenario, type Toggles } from "../lib/types";
 import { Badge, Button, Card, Field, Input, Modal, Select, cx, useToast } from "../components/ui";
 import { GenerateOptions } from "../components/GenerateOptions";
@@ -52,6 +52,8 @@ export default function NovoPlano() {
   const [cases, setCases] = useState<ModelCase[]>([]);
   const [customize, setCustomize] = useState<{ mode: Mode; toggles: Toggles } | null>(null);
   const [custom, setCustom] = useState<Partial<Record<Mode, Toggles>>>({});
+  const [advice, setAdvice] = useState<{ mode: Mode; reason: string } | null>(null);
+  const [asking, setAsking] = useState(false);
 
   useEffect(() => {
     api.get<Procedure[]>("/procedures").then(setProcedures);
@@ -174,6 +176,47 @@ export default function NovoPlano() {
     modelCases: cases.filter((c) => c.active && c.consent && (c.beforeImageId || c.afterImageId) && groups.includes(c.treatment)).length,
     hasComplaint: !!complaint.trim(),
   };
+
+  // Sugestão automática (regras, instantânea); a da IA, quando pedida, tem precedência.
+  const allItems = phases.flatMap((p) => p.items);
+  const auto = recommend({
+    total,
+    groups,
+    phases: phases.filter((p) => p.items.length).length,
+    items: itemCount,
+    suggestedMissing: suggested.filter((k) => !images.some((i) => imageIds.includes(i.id) && i.kind === k)),
+    needsTeeth: allItems.some((i) => ["implante", "restauracao", "endodontia", "exodontia", "protese"].includes(procById.get(i.procedureId)?.group ?? "")) && !allItems.some((i) => parseTeeth(i.toothRegion).length > 0),
+  });
+  const suggestion = advice ?? auto;
+  const effective = (m: Mode): Toggles => custom[m] ?? clinic!.presentation.defaults[m];
+  // Opções rápidas valem para os dois documentos.
+  function setQuick(key: keyof Toggles, value: boolean) {
+    if (!clinic) return;
+    setCustom({ rapido: { ...effective("rapido"), [key]: value }, completo: { ...effective("completo"), [key]: value } });
+  }
+
+  async function askAi() {
+    if (!clinic) return;
+    setAsking(true);
+    try {
+      const r = await api.post<{ mode: Mode; toggles: Partial<Toggles>; reason: string }>("/presentation/suggest", {
+        procedures: allItems.map((i) => ({ name: procById.get(i.procedureId)?.name ?? "Procedimento", quantity: i.quantity })),
+        total,
+        phases: Math.max(1, phases.filter((p) => p.items.length).length),
+        hasMarkedTeeth: allItems.some((i) => parseTeeth(i.toothRegion).length > 0),
+        hasComplaint: !!complaint.trim(),
+        imageKinds: images.filter((i) => imageIds.includes(i.id)).map((i) => i.kind),
+        modelCases: docCtx.modelCases,
+      });
+      setCustom((c) => ({ ...c, [r.mode]: { ...(c[r.mode] ?? clinic.presentation.defaults[r.mode]), ...r.toggles } }));
+      setAdvice({ mode: r.mode, reason: r.reason || "sugestão da IA aplicada às opções" });
+      toast("Sugestão da IA aplicada. Confira as opções antes de gerar.");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Não foi possível pedir a sugestão", "error");
+    } finally {
+      setAsking(false);
+    }
+  }
 
   async function generate(mode: Mode) {
     if (!patient) return toast("Selecione um paciente", "error");
@@ -532,30 +575,62 @@ export default function NovoPlano() {
             </div>
           </Card>
 
-          <div className="mt-4 grid gap-2 max-lg:hidden">
-            <Button variant="primary" size="lg" disabled={saving || !patient || itemCount === 0} onClick={() => void generate("completo")} title="Apresentação didática para o paciente">
-              {saving ? "Gerando…" : "Plano completo"}
-            </Button>
-            <Button size="lg" disabled={saving || !patient || itemCount === 0} onClick={() => void generate("rapido")} title="Uma página com valores e condições">
-              Orçamento rápido
-            </Button>
-          </div>
           {clinic && (
-            <div className="mt-3 rounded-lg border border-line bg-card p-3 text-xs">
-              {(["completo", "rapido"] as Mode[]).map((m) => {
-                const sections = planSections(m, custom[m] ?? clinic.presentation.defaults[m], docCtx);
-                return (
-                  <p key={m} className="mb-1.5 text-ink-2">
-                    <strong className="text-ink">{MODE_LABEL[m]}</strong>
-                    {custom[m] ? " (personalizado)" : ""}: {sections.map((x) => x.label.toLowerCase()).join(", ")} · cerca de {sections.reduce((n, x) => n + x.pages, 0)} pág.
-                  </p>
-                );
-              })}
-              <Button size="sm" className="mt-1 w-full" onClick={() => setCustomize({ mode: "completo", toggles: custom.completo ?? clinic.presentation.defaults.completo })}>
-                Personalizar o que entra
-              </Button>
-            </div>
+            <Card title="Na apresentação" className="mt-4">
+              <div className="-mt-1 space-y-1.5">
+                {QUICK_OPTIONS.map((k) => {
+                  const why = unavailable(k, docCtx);
+                  return (
+                    <label key={k} className={cx("flex items-start gap-2 text-sm", why && "text-mute")}>
+                      <input type="checkbox" className="mt-0.5" checked={effective("completo")[k] && !why} disabled={!!why} onChange={(e) => setQuick(k, e.target.checked)} />
+                      <span>
+                        {OPTION_LABEL[k]}
+                        {k === "itemValues" && !why && <span className="block text-xs text-mute">Desligado, o paciente vê só o total.</span>}
+                        {why && <span className="block text-xs text-mute">{why}</span>}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => setCustomize({ mode: suggestion?.mode ?? "completo", toggles: effective(suggestion?.mode ?? "completo") })}>
+                  Mais opções
+                </Button>
+                {clinic.ai.enabled && (
+                  <Button size="sm" onClick={() => void askAi()} disabled={asking || itemCount === 0} title="A IA recebe só os procedimentos, o total e o que está disponível; nenhum dado do paciente">
+                    {asking ? "Consultando…" : "Sugestão da IA"}
+                  </Button>
+                )}
+                {(custom.completo || custom.rapido) && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setCustom({});
+                      setAdvice(null);
+                    }}
+                  >
+                    Voltar ao padrão
+                  </Button>
+                )}
+              </div>
+              {suggestion && (
+                <p className="mt-3 rounded-md bg-brand-soft/60 px-3 py-2 text-xs text-brand-2">
+                  <strong>{advice ? "Sugestão da IA" : "Sugestão"}: {MODE_LABEL[suggestion.mode]}</strong> ({suggestion.reason}).
+                  {!advice && auto && auto.tips.length > 0 && <> Vale {auto.tips.join(" e ")}.</>}
+                </p>
+              )}
+            </Card>
           )}
+
+          <div className="mt-4 grid gap-2 max-lg:hidden">
+            {(suggestion?.mode === "rapido" ? (["rapido", "completo"] as Mode[]) : (["completo", "rapido"] as Mode[])).map((m, i) => (
+              <Button key={m} variant={i === 0 ? "primary" : "secondary"} size="lg" disabled={saving || !patient || itemCount === 0} onClick={() => void generate(m)} title={m === "completo" ? "Apresentação didática para o paciente" : "Uma página com valores e condições"}>
+                {saving && i === 0 ? "Gerando…" : MODE_LABEL[m]}
+                {clinic && itemCount > 0 && <span className="text-xs font-normal opacity-80">· {planSections(m, effective(m), docCtx).reduce((n, x) => n + x.pages, 0)} pág.</span>}
+              </Button>
+            ))}
+          </div>
         </aside>
       </div>
 

@@ -71,3 +71,20 @@ export function resolveOptions(mode: Mode, proposalJson: string | null | undefin
 const INTERNAL = /importad|clinicorp/i;
 export const publicTitle = (title: string) => (INTERNAL.test(title) ? "Plano de tratamento" : title);
 export const publicPhaseName = (name: string) => (INTERNAL.test(name) ? "Tratamento completo" : name);
+
+/** Sugestão de apresentação (vinda da IA): só passa o que é válido; o resto é descartado. */
+export interface PresentationAdvice {
+  mode: Mode;
+  toggles: Partial<Toggles>;
+  reason: string;
+}
+export function parsePresentationAdvice(raw: unknown): PresentationAdvice | null {
+  if (!raw || typeof raw !== "object") return null;
+  const src = raw as Record<string, unknown>;
+  if (!isMode(src.mode)) return null;
+  const given = src.toggles && typeof src.toggles === "object" ? (src.toggles as Record<string, unknown>) : {};
+  const picked: Partial<Toggles> = {};
+  for (const k of OPTION_KEYS) if (typeof given[k] === "boolean") picked[k] = given[k] as boolean;
+  const reason = typeof src.reason === "string" ? src.reason.trim().replace(/\s+/g, " ").slice(0, 280) : "";
+  return { mode: src.mode, toggles: picked, reason };
+}

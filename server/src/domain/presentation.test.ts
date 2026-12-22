@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RECOMMENDED, clinicDefaults, publicPhaseName, publicTitle, resolveOptions } from "./presentation.js";
+import { RECOMMENDED, clinicDefaults, parsePresentationAdvice, publicPhaseName, publicTitle, resolveOptions } from "./presentation.js";
 import { explanationFor, suggestedImageKinds, treatmentGroup } from "./treatments.js";
 
 describe("opções de apresentação", () => {
@@ -30,6 +30,21 @@ describe("opções de apresentação", () => {
     expect(publicTitle("Orçamento importado do Clinicorp")).toBe("Plano de tratamento");
     expect(publicTitle("Reabilitação superior")).toBe("Reabilitação superior");
     expect(publicPhaseName("Plano importado")).toBe("Tratamento completo");
+  });
+});
+
+describe("sugestão da IA", () => {
+  it("aceita só modo válido e chaves conhecidas com valor booleano", () => {
+    const a = parsePresentationAdvice({ mode: "completo", toggles: { itemValues: false, explanations: true, inventada: true, payment: "sim" }, reason: "  Plano alto com implante:\n mostre só o total.  " });
+    expect(a).toEqual({ mode: "completo", toggles: { itemValues: false, explanations: true }, reason: "Plano alto com implante: mostre só o total." });
+  });
+  it("descarta resposta sem modo válido ou que não é objeto", () => {
+    expect(parsePresentationAdvice({ mode: "premium", toggles: {} })).toBeNull();
+    expect(parsePresentationAdvice("completo")).toBeNull();
+    expect(parsePresentationAdvice(null)).toBeNull();
+  });
+  it("sem toggles nem motivo ainda vale como recomendação de modo", () => {
+    expect(parsePresentationAdvice({ mode: "rapido" })).toEqual({ mode: "rapido", toggles: {}, reason: "" });
   });
 });
 

@@ -15,6 +15,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { fallbackClassifyProcedure, fallbackProposalTexts, fallbackReactivationMessage } from "./fallback.js";
 import type { AiSource, ProposalTextInput, ProposalTexts, ReactivationInput } from "./types.js";
 import { formatBRL } from "../domain/money.js";
+import { OPTION_KEYS, parsePresentationAdvice, type PresentationAdvice } from "../domain/presentation.js";
 
 // Default conforme especificação do produto; configurável por env.
 const DEFAULT_MODEL = "claude-sonnet-4-5";
@@ -158,4 +159,39 @@ export async function classifyProcedure(name: string): Promise<{ category: "clin
     return { category: parsed.category, confidence: typeof parsed.confidence === "number" ? parsed.confidence : 0.8, source: "ai" };
   }
   return { ...fb, source: "fallback" };
+}
+
+// ── Sugestão de apresentação ─────────────────────────────────────────────────
+// A IA só escolhe ENTRE opções que já existem (modo e seções) e escreve um motivo
+// curto. Não recebe nome, contato nem texto clínico do paciente: só procedimentos,
+// quantidades, total e o que está disponível. A resposta é validada em
+// parsePresentationAdvice; qualquer coisa fora do formato é descartada.
+export interface PresentationAdviceInput {
+  procedures: { name: string; quantity: number }[];
+  total: number;
+  phases: number;
+  hasMarkedTeeth: boolean;
+  hasComplaint: boolean;
+  imageKinds: string[];
+  modelCases: number;
+}
+
+const ADVICE_SYSTEM = `Você ajuda um dentista a decidir como apresentar um plano de tratamento ao paciente.
+Há dois documentos: "rapido" (orçamento de uma página, só procedimentos, valores e condições) e "completo" (apresentação didática com capa, imagens, explicações e investimento).
+Opções que podem ser ligadas ou desligadas (use exatamente estas chaves): ${OPTION_KEYS.join(", ")}.
+Significado: complaint = queixa do paciente; patientImages = exames e fotos do paciente; odontogram = odontograma com dentes marcados; phases = agrupar por fases; itemValues = mostrar o valor de cada procedimento (false mostra só o total); duration = duração estimada; explanations = explicação simples de cada procedimento; modelCases = casos de antes e depois da clínica; timeline = cronograma; payment = condições de pagamento; validity = validade; signature = assinatura.
+Critérios: planos simples e baratos pedem "rapido"; reabilitações, implantes, ortodontia, estética ou valores altos pedem "completo". Não ligue opção cujo dado não existe (sem imagens, sem dentes marcados, sem casos, sem queixa). Em planos longos ou de valor alto, considere mostrar só o total.
+Responda SOMENTE com JSON: {"mode": "rapido" | "completo", "toggles": {<chave>: true | false, ...}, "reason": "<uma frase curta, em português, dirigida ao dentista>"}.`;
+
+export async function suggestPresentation(input: PresentationAdviceInput): Promise<PresentationAdvice | null> {
+  if (!isAiEnabled()) return null;
+  const user = [
+    `Procedimentos: ${input.procedures.map((p) => (p.quantity > 1 ? `${p.quantity}x ${p.name}` : p.name)).join("; ")}`,
+    `Total: ${formatBRL(input.total)} · Fases: ${input.phases}`,
+    `Dentes marcados: ${input.hasMarkedTeeth ? "sim" : "não"} · Queixa preenchida: ${input.hasComplaint ? "sim" : "não"}`,
+    `Imagens do paciente selecionadas: ${input.imageKinds.length ? input.imageKinds.join(", ") : "nenhuma"}`,
+    `Casos modelo da clínica para estes tratamentos: ${input.modelCases}`,
+  ].join("\n");
+  const raw = await askClaude(ADVICE_SYSTEM, user, 500);
+  return parsePresentationAdvice(raw ? extractJson<unknown>(raw) : null);
 }

@@ -27,7 +27,7 @@ import {
   updateProposal,
   updateProposalSchema,
 } from "../services/proposals.js";
-import { aiModel, classifyProcedure, generateReactivationMessage, isAiEnabled } from "../ai/AiService.js";
+import { aiModel, classifyProcedure, generateReactivationMessage, isAiEnabled, suggestPresentation } from "../ai/AiService.js";
 import { createClinicorpClient, isClinicorpConfigured, resolveSyncClinic, SyncService } from "../clinicorp/index.js";
 
 export const api = Router();
@@ -343,6 +343,24 @@ api.get("/reports", h(async (req, res) => {
 api.get("/pricing", h(async (_req, res) => {
   const clinic = await getDefaultClinic();
   res.json(await buildPricingReport(clinic.id));
+}));
+
+// Sugestão de modo e seções para a apresentação. Só com a IA ligada: sem ela o app
+// já mostra uma sugestão por regras na própria tela (sem chamada ao servidor).
+const adviceSchema = z.object({
+  procedures: z.array(z.object({ name: z.string().max(160), quantity: z.number().int().min(1).max(32) })).min(1).max(60),
+  total: z.number().min(0),
+  phases: z.number().int().min(1).max(20),
+  hasMarkedTeeth: z.boolean(),
+  hasComplaint: z.boolean(),
+  imageKinds: z.array(z.string().max(20)).max(40),
+  modelCases: z.number().int().min(0),
+});
+api.post("/presentation/suggest", h(async (req, res) => {
+  if (!isAiEnabled()) return res.status(409).json({ error: "A IA está desligada neste ambiente." });
+  const advice = await suggestPresentation(adviceSchema.parse(req.body));
+  if (!advice) return res.status(502).json({ error: "A IA não devolveu uma sugestão utilizável. Tente de novo." });
+  res.json(advice);
 }));
 
 // ── IA (stub de classificação) e sync Clinicorp ──────────────────────────────
