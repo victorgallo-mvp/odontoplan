@@ -49,7 +49,12 @@ export interface ClinicSettings {
   minDownPaymentPct: number;
   minDownPaymentFixed: number;
   maxOwnInstallments: number;
+  cardInterestFreeUpTo: number;
+  noResponseDays: number;
 }
+
+export type OwnInstrument = "boleto" | "pix" | "cheque" | "carne";
+export interface PaymentCondition { method: PaymentMethod; installments: number; downPayment: number; instrument?: OwnInstrument | null }
 
 export interface PaymentConfig {
   cashDiscountPct: number;
@@ -68,6 +73,11 @@ export interface Scenario {
   label: string;
   installments: number;
   downPayment: number;
+  instrument: OwnInstrument | null;
+  belowMinDown: boolean;
+  /** só nos cenários de uma proposta gravada */
+  key?: string;
+  chosen?: boolean;
   installmentValue: number;
   total: number;
   delta: number;
@@ -129,6 +139,8 @@ export interface Proposal {
   mode: Mode;
   options: PresentationOptions;
   customized: boolean;
+  /** true = as condições de pagamento foram montadas à mão nesta proposta */
+  customPayment: boolean;
   clinicDefaults: ClinicDefaults;
   chiefComplaint: string | null;
   images: PatientImage[];

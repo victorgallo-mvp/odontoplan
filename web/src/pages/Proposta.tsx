@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { CondicoesPagamento, draftsFromScenarios, paymentPayload, type CondDraft, type PaymentSim } from "../components/CondicoesPagamento";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../lib/api";
 import { useClinic } from "../lib/clinic";
@@ -147,9 +148,35 @@ export default function Proposta() {
 
   async function chooseScenario(s: Scenario) {
     if (!p) return;
-    await api.patch(`/proposals/${p.id}`, { paymentMethod: s.method, installments: s.installments, downPayment: s.downPayment });
+    await api.patch(`/proposals/${p.id}`, { paymentMethod: s.method, installments: s.installments, downPayment: s.downPayment, paymentInstrument: s.instrument });
     await load();
     toast(`Condição sugerida: ${s.label}`);
+  }
+
+  // Editor de condições (negociação): reabre o que a proposta já oferece
+  const [pay, setPay] = useState<{ conds: CondDraft[]; chosen: string } | null>(null);
+  const [paySim, setPaySim] = useState<PaymentSim | null>(null);
+  function openPayment() {
+    if (!p) return;
+    const conds = draftsFromScenarios(p.scenarios);
+    setPaySim(null);
+    setPay({ conds, chosen: conds[Math.max(0, p.scenarios.findIndex((s) => s.chosen))]?.key ?? "" });
+  }
+  async function savePayment() {
+    if (!p || !pay) return;
+    const payload = paymentPayload(pay.conds, pay.chosen, paySim);
+    if (!payload) return toast("Confira as condições: a sugerida precisa estar válida", "error");
+    setBusy("save");
+    try {
+      await api.patch(`/proposals/${p.id}`, payload);
+      await load();
+      setPay(null);
+      toast("Condições de pagamento atualizadas");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy(null);
+    }
   }
 
   if (!p) return <Spinner />;
@@ -229,6 +256,20 @@ export default function Proposta() {
             </div>
           </Modal>
         )}
+        {pay && clinic && (
+          <Modal open onClose={() => setPay(null)} title="Condições de pagamento" width="max-w-xl">
+            <p className="mb-3 text-xs text-mute">
+              Total do plano: <strong className="num text-ink">{brl(p.total)}</strong>. Todas as condições abaixo aparecem na proposta; a marcada vai como sugerida.
+            </p>
+            <CondicoesPagamento clinic={clinic} total={p.total} value={pay.conds} onChange={(conds) => setPay((cur) => (cur ? { ...cur, conds } : cur))} chosen={pay.chosen} onChosen={(chosen) => setPay((cur) => (cur ? { ...cur, chosen } : cur))} onSim={setPaySim} />
+            <div className="mt-5 flex justify-end gap-2">
+              <Button onClick={() => setPay(null)}>Cancelar</Button>
+              <Button variant="primary" onClick={() => void savePayment()} disabled={busy !== null}>
+                Salvar condições
+              </Button>
+            </div>
+          </Modal>
+        )}
         <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title="Excluir orçamento?">
           <p className="text-sm text-ink-2">
             O orçamento de <strong>{p.patient.name}</strong> ({p.title}) será removido do OdontoPlan, junto com fases, itens e histórico. Não dá para desfazer.
@@ -256,7 +297,7 @@ export default function Proposta() {
 
       {/* O documento fica montado (só oculto) para não perder edições e para a impressão sair sempre dele. */}
       <div className={cx("py-4 sm:py-8 print:block print:py-0", view !== "doc" && "hidden")}>
-        <PropostaDoc p={p} draft={draft} set={set} version={version} zoom={zoom} onChoose={(sc) => void chooseScenario(sc)} />
+        <PropostaDoc p={p} draft={draft} set={set} version={version} zoom={zoom} onChoose={(sc) => void chooseScenario(sc)} onEditPayment={openPayment} />
       </div>
     </div>
   );

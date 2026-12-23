@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "../lib/db.js";
 import { round2 } from "../domain/money.js";
-import { buildScenarios, downPaymentFromPct, scenarioFromCondition, type PaymentConfig } from "../domain/payment.js";
+import { MAX_CONDITIONS, OWN_INSTRUMENTS, conditionKey, defaultConditions, downPaymentFromPct, parseConditions, scenarioOf, type PaymentCondition, type PaymentConfig, type PaymentScenario } from "../domain/payment.js";
 import { discountFactorOf, mainDeclineReason, stageFromDecisions, summarizeActionPlan } from "../domain/actionPlan.js";
 import { ITEM_DECISIONS, STAGES, type Stage } from "../domain/types.js";
 import { MODES, OPTION_KEYS, clinicDefaults, isMode, resolveOptions } from "../domain/presentation.js";
@@ -19,7 +19,42 @@ const presentationFields = {
   chiefComplaint: z.string().max(600).nullable().optional(),
 };
 
+const conditionSchema = z.object({
+  method: z.enum(["avista", "cartao", "boleto"]),
+  installments: z.number().int().min(1).default(1),
+  downPayment: z.number().min(0).default(0),
+  instrument: z.enum(OWN_INSTRUMENTS).nullable().optional(),
+});
+const paymentFields = {
+  paymentInstrument: z.enum(OWN_INSTRUMENTS).nullable().optional(),
+  /** Condições oferecidas ao paciente; a escolhida entra na lista se não estiver. */
+  paymentOptions: z.array(conditionSchema).max(MAX_CONDITIONS).nullable().optional(),
+};
+
+/** Condição escolhida + lista oferecida, validadas pelo domínio (lança erro se alguma for inválida). */
+function resolvePayment(total: number, cfg: PaymentConfig, chosen: PaymentCondition, offered: PaymentCondition[] | null | undefined) {
+  const clean = (c: PaymentCondition): PaymentCondition => parseConditions([c])[0];
+  const pick = clean(chosen);
+  const scenario = scenarioOf(total, pick, cfg);
+  let options: PaymentCondition[] | null = null;
+  if (offered) {
+    options = parseConditions(offered);
+    if (!options.some((c) => conditionKey(c) === conditionKey(pick))) options = [pick, ...options].slice(0, MAX_CONDITIONS);
+    for (const c of options) scenarioOf(total, c, cfg);
+  }
+  return {
+    paymentMethod: pick.method,
+    installments: pick.installments,
+    downPayment: pick.downPayment,
+    paymentInstrument: pick.method === "boleto" ? (pick.instrument ?? null) : null,
+    installmentValue: scenario.installmentValue,
+    finalAmount: scenario.total,
+    ...(offered !== undefined ? { paymentOptions: options ? JSON.stringify(options) : null } : {}),
+  };
+}
+
 export const createProposalSchema = z.object({
+  ...paymentFields,
   ...presentationFields,
   patientId: z.string().min(1),
   dentistId: z.string().min(1),
@@ -53,6 +88,7 @@ export type CreateProposalInput = z.infer<typeof createProposalSchema>;
 
 export const updateProposalSchema = z.object({
   ...presentationFields,
+  ...paymentFields,
   title: z.string().min(1).max(120).optional(),
   summaryText: z.string().max(5000).nullable().optional(),
   benefitsText: z.string().max(5000).nullable().optional(),
@@ -129,20 +165,28 @@ export async function getProposal(id: string, cfg: PaymentConfig) {
   };
 }
 
-function withScenarios<T extends { total: number; paymentMethod: string | null; installments: number | null; downPayment: number | null }>(p: T, cfg: PaymentConfig) {
-  let chosen = null;
-  try {
-    chosen = p.paymentMethod ? scenarioFromCondition(p.total, p.paymentMethod as "avista" | "cartao" | "boleto", p.installments ?? 1, p.downPayment ?? 0, cfg) : null;
-  } catch {
-    chosen = null;
+type PaymentRow = { total: number; paymentMethod: string | null; installments: number | null; downPayment: number | null; paymentInstrument?: string | null; paymentOptions?: string | null };
+
+/**
+ * Cenários que o paciente vê: as condições guardadas na proposta ou, nas
+ * antigas/importadas, as 3 padrão acompanhando a condição escolhida (ex.:
+ * cartão em 6x, não no máximo). `chosen` marca a sugerida.
+ */
+function withScenarios<T extends PaymentRow>(p: T, cfg: PaymentConfig) {
+  const chosen = p.paymentMethod ? parseConditions([{ method: p.paymentMethod, installments: p.installments ?? 1, downPayment: p.downPayment ?? 0, instrument: p.paymentInstrument }])[0] : undefined;
+  let conditions = p.paymentOptions ? parseConditions(p.paymentOptions) : [];
+  if (!conditions.length) conditions = defaultConditions(p.total, cfg).map((c) => (chosen && c.method === chosen.method ? chosen : c));
+  else if (chosen && !conditions.some((c) => conditionKey(c) === conditionKey(chosen))) conditions = [chosen, ...conditions];
+  const scenarios: (PaymentScenario & { key: string; chosen: boolean })[] = [];
+  for (const c of conditions) {
+    try {
+      // as regras da clínica podem ter mudado depois da proposta: o que ficou inválido some
+      scenarios.push({ ...scenarioOf(p.total, c, cfg), key: conditionKey(c), chosen: !!chosen && conditionKey(c) === conditionKey(chosen) });
+    } catch {
+      /* condição fora das regras atuais */
+    }
   }
-  // Os 3 cenários exibidos acompanham a condição escolhida (ex.: cartão em 6x, não no máximo)
-  const scenarios = buildScenarios(p.total, cfg, {
-    cardInstallments: p.paymentMethod === "cartao" && p.installments ? p.installments : undefined,
-    ownInstallments: p.paymentMethod === "boleto" && p.installments ? p.installments : undefined,
-    downPayment: p.paymentMethod === "boleto" && p.downPayment ? p.downPayment : undefined,
-  });
-  return { ...p, scenarios, chosenScenario: chosen };
+  return { ...p, scenarios, chosenScenario: scenarios.find((s) => s.chosen) ?? null, customPayment: !!p.paymentOptions };
 }
 
 export async function listProposals(clinicId: string, filters: { stage?: string; dentistId?: string }) {
@@ -206,7 +250,7 @@ export async function createProposal(clinic: ClinicWithSettings, cfg: PaymentCon
 
   // Condição de pagamento validada pelo domínio (lança erro se inválida)
   const downPayment = input.downPaymentPct !== undefined ? downPaymentFromPct(total, input.downPaymentPct) : input.downPayment;
-  const scenario = scenarioFromCondition(total, input.paymentMethod, input.installments, downPayment, cfg);
+  const payment = resolvePayment(total, cfg, { method: input.paymentMethod, installments: input.installments, downPayment, instrument: input.paymentInstrument }, input.paymentOptions ?? null);
 
   const [patient, dentist] = await Promise.all([
     prisma.patient.findUniqueOrThrow({ where: { id: input.patientId } }),
@@ -240,11 +284,7 @@ export async function createProposal(clinic: ClinicWithSettings, cfg: PaymentCon
       subtotal,
       discount,
       total,
-      paymentMethod: input.paymentMethod,
-      installments: input.installments,
-      downPayment: input.paymentMethod === "boleto" ? round2(downPayment) : 0,
-      installmentValue: scenario.installmentValue,
-      finalAmount: scenario.total,
+      ...payment,
       summaryText: texts.summary,
       benefitsText: texts.benefits,
       observations: input.observations ?? null,
@@ -293,12 +333,16 @@ export async function updateProposal(id: string, cfg: PaymentConfig, input: z.in
   if (input.mode) data.mode = input.mode;
   if (input.options !== undefined) data.options = input.options ? JSON.stringify(input.options) : null;
   if (input.chiefComplaint !== undefined) data.chiefComplaint = input.chiefComplaint?.trim() || null;
-  if (input.paymentMethod || input.installments !== undefined || input.downPayment !== undefined) {
-    const method = (input.paymentMethod ?? existing.paymentMethod ?? "avista") as "avista" | "cartao" | "boleto";
-    const installments = input.installments ?? existing.installments ?? 1;
-    const down = method === "boleto" ? (input.downPayment ?? existing.downPayment ?? 0) : 0;
-    const sc = scenarioFromCondition(existing.total, method, installments, down, cfg);
-    Object.assign(data, { paymentMethod: method, installments, downPayment: down, installmentValue: sc.installmentValue, finalAmount: sc.total });
+  if (input.paymentMethod || input.installments !== undefined || input.downPayment !== undefined || input.paymentInstrument !== undefined || input.paymentOptions !== undefined) {
+    const chosen: PaymentCondition = {
+      method: (input.paymentMethod ?? existing.paymentMethod ?? "avista") as PaymentCondition["method"],
+      installments: input.installments ?? existing.installments ?? 1,
+      downPayment: input.downPayment ?? existing.downPayment ?? 0,
+      instrument: (input.paymentInstrument !== undefined ? input.paymentInstrument : existing.paymentInstrument) as PaymentCondition["instrument"],
+    };
+    // sem lista nova, a escolhida precisa continuar entre as já oferecidas
+    const offered = input.paymentOptions !== undefined ? input.paymentOptions : existing.paymentOptions ? parseConditions(existing.paymentOptions) : undefined;
+    Object.assign(data, resolvePayment(existing.total, cfg, chosen, offered));
   }
   await prisma.proposal.update({ where: { id }, data });
   if (input.phases) {

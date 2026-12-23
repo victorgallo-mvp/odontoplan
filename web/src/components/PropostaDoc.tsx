@@ -32,7 +32,7 @@ const minutes = (m: number) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` $
  * E o plano tem o dado (sem páginas em branco). O que aparece na tela é o que
  * sai no PDF; a numeração "x de N" é impressa nas margens da página.
  */
-export function PropostaDoc({ p, draft, set, version, zoom, onChoose }: { p: Proposal; draft: Draft; set: <K extends keyof Draft>(k: K, v: Draft[K]) => void; version: number; zoom: number; onChoose: (s: Scenario) => void }) {
+export function PropostaDoc({ p, draft, set, version, zoom, onChoose, onEditPayment }: { p: Proposal; draft: Draft; set: <K extends keyof Draft>(k: K, v: Draft[K]) => void; version: number; zoom: number; onChoose: (s: Scenario) => void; onEditPayment: () => void }) {
   const brand = p.clinic.primaryColor;
   const number = p.id.slice(-6).toUpperCase();
   const first = firstName(p.patient.name);
@@ -52,7 +52,8 @@ export function PropostaDoc({ p, draft, set, version, zoom, onChoose }: { p: Pro
   const phaseTotal = (items: ProposalItem[]) => items.reduce((s, i) => s + i.total, 0);
   // com "agrupar por fases" desligado, tudo vira uma lista única
   const groups = on("phases") ? p.phases.map((ph) => ({ id: ph.id, title: phaseTitle(ph.order, publicPhaseName(ph.name)), items: ph.items })) : [{ id: "all", title: "", items: allItems }];
-  const cheapest = [...p.scenarios].sort((a, b) => a.total - b.total)[0]?.method;
+  const cheapest = p.scenarios.length > 1 ? [...p.scenarios].sort((a, b) => a.total - b.total)[0] : undefined;
+  const how = (s: Scenario) => (s.instrument ? { boleto: "boleto", pix: "Pix", cheque: "cheque", carne: "carnê" }[s.instrument] : "boleto ou Pix");
 
   const LogoImpl = ({ size = 44 }: { size?: number }) =>
     p.logoImageId ? (
@@ -159,34 +160,49 @@ export function PropostaDoc({ p, draft, set, version, zoom, onChoose }: { p: Pro
   const PaymentImpl = () => (
     <>
       <h2 className="mt-8 text-lg font-semibold">Condições de pagamento</h2>
-      <p className="mt-1 text-[11.5px] text-ink-2">Escolha a forma que couber melhor no seu orçamento. Os valores abaixo já mostram descontos e taxas.</p>
-      <div className="avoid-break mt-4 grid grid-cols-3 gap-3">
+      <p className="mt-1 text-[11.5px] text-ink-2">
+        {p.scenarios.length > 1 ? "Escolha a forma que couber melhor no seu orçamento. Os valores abaixo já mostram descontos e taxas." : "Os valores abaixo já mostram descontos e taxas."}
+        <button onClick={onEditPayment} className="no-print ml-2 font-medium text-brand hover:underline">
+          Editar condições
+        </button>
+      </p>
+      <div className={cx("mt-4 grid gap-x-3 gap-y-4", p.scenarios.length === 1 ? "grid-cols-1" : p.scenarios.length === 2 || p.scenarios.length === 4 ? "grid-cols-2" : "grid-cols-3")}>
         {p.scenarios.map((s) => {
-          const chosen = s.method === p.paymentMethod;
+          const chosen = !!s.chosen;
+          const noInterest = s.installments > 1 && s.delta === 0;
+          const badge = s === cheapest ? "Menor total" : noInterest ? "Sem juros" : null;
           return (
-            <div key={s.method} className={cx("relative rounded-2xl border p-4", chosen ? "border-2" : "border-line")} style={chosen ? { borderColor: brand } : undefined}>
-              {(s.method === cheapest || s.method === "boleto") && (
-                <span className="absolute -top-2.5 left-4 rounded-full px-2.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-white" style={{ background: s.method === cheapest ? brand : "#3f4b57" }}>
-                  {s.method === cheapest ? "Menor total" : "Sem juros"}
+            <div key={s.key ?? s.label} className={cx("avoid-break relative rounded-2xl border p-4", chosen ? "border-2" : "border-line")} style={chosen ? { borderColor: brand } : undefined}>
+              {badge && (
+                <span className="absolute -top-2.5 left-4 rounded-full px-2.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-white" style={{ background: s === cheapest ? brand : "#3f4b57" }}>
+                  {badge}
                 </span>
               )}
-              <div className="text-[13px] font-semibold">{s.method === "avista" ? "À vista no Pix ou dinheiro" : s.method === "cartao" ? "Cartão de crédito" : "Entrada + boleto/Pix"}</div>
-              <div className="serif num mt-2 text-[21px] font-semibold leading-none">{s.installments > 1 ? `${s.installments}× ${brl(s.installmentValue)}` : brl(s.total)}</div>
+              <div className="text-[13px] font-semibold">
+                {s.method === "avista" ? "À vista no Pix ou dinheiro" : s.method === "cartao" ? (s.downPayment > 0 ? "Entrada + cartão de crédito" : "Cartão de crédito") : s.downPayment > 0 ? `Entrada + ${how(s)}` : `Parcelado no ${how(s)}`}
+              </div>
+              <div className="serif num mt-2 text-[21px] font-semibold leading-none">{s.installments > 1 ? `${s.installments}× ${brl(s.installmentValue)}` : brl(s.total - s.downPayment)}</div>
               <div className="mt-2 text-[11px] leading-snug text-ink-2">
-                {s.method === "avista" && (
-                  <>
-                    <strong>{Math.abs(s.ratePct)}% de desconto.</strong> Você economiza {brl(Math.abs(s.delta))}.
-                  </>
-                )}
+                {s.method === "avista" &&
+                  (s.delta < 0 ? (
+                    <>
+                      <strong>{Math.abs(s.ratePct)}% de desconto.</strong> Você economiza {brl(Math.abs(s.delta))}.
+                    </>
+                  ) : (
+                    <>Pagamento único de {brl(s.total)}.</>
+                  ))}
                 {s.method === "cartao" && (
                   <>
+                    {s.downPayment > 0 && `Entrada de ${brl(s.downPayment)} + ${s.installments === 1 ? "o restante" : `${s.installments} parcelas`} no cartão. `}
                     Total de {brl(s.total)}
                     {s.delta > 0 ? `, já com ${brl(s.delta)} de taxas do cartão.` : ", sem acréscimo."}
                   </>
                 )}
                 {s.method === "boleto" && (
                   <>
-                    Entrada de {brl(s.downPayment)} + {s.installments} parcelas sem juros. Total de {brl(s.total)}.
+                    {s.downPayment > 0 ? `Entrada de ${brl(s.downPayment)} + ` : ""}
+                    {s.installments === 1 ? "1 parcela" : `${s.installments} parcelas sem juros`}
+                    {s.downPayment > 0 ? "" : ", sem entrada"}. Total de {brl(s.total)}.
                   </>
                 )}
               </div>

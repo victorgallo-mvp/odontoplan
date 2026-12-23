@@ -3,13 +3,13 @@ import { z } from "zod";
 import { prisma } from "../lib/db.js";
 import { isPostgres } from "../lib/env.js";
 import { churnWeightsOf, getDefaultClinic, paymentConfigOf } from "../lib/clinic.js";
-import { buildScenarios, cardScenario, downPaymentFromPct, maxCardInstallments, minimumDownPayment, ownInstallmentScenario } from "../domain/payment.js";
+import { MAX_CONDITIONS, OWN_INSTRUMENTS, defaultConditions, downPaymentFromPct, maxCardInstallments, minimumDownPayment, scenarioOf, type PaymentCondition } from "../domain/payment.js";
 import { CATEGORIES } from "../domain/types.js";
 import { fallbackClassifyProcedure } from "../ai/fallback.js";
 import { buildDashboard } from "../services/dashboard.js";
 import { buildRiskList } from "../services/risk.js";
 import { buildPricingReport } from "../services/pricing.js";
-import { buildReport } from "../services/reports.js";
+import { buildReport, similarFor } from "../services/reports.js";
 import { RECOMMENDED, clinicDefaults } from "../domain/presentation.js";
 import { defaultExplanation, treatmentGroup } from "../domain/treatments.js";
 import { isAuthEnabled, needsSetup } from "../lib/auth.js";
@@ -132,6 +132,8 @@ const settingsSchema = z.object({
   minDownPaymentPct: z.number().min(0).max(100).optional(),
   minDownPaymentFixed: z.number().min(0).optional(),
   maxOwnInstallments: z.number().int().min(1).max(60).optional(),
+  cardInterestFreeUpTo: z.number().int().min(0).max(24).optional(),
+  noResponseDays: z.number().int().min(1).max(365).optional(),
   proposalValidityDays: z.number().int().min(1).max(365).optional(),
   priceAlertTolerancePct: z.number().min(0).max(100).optional(),
   followUpAlertDays: z.number().int().min(1).max(90).optional(),
@@ -236,24 +238,43 @@ api.get("/payment/config", h(async (_req, res) => {
 
 const scenariosSchema = z.object({
   total: z.number().min(0),
-  cardInstallments: z.number().int().min(1).optional(),
-  ownInstallments: z.number().int().min(1).optional(),
-  downPayment: z.number().min(0).optional(),
-  /** Entrada em % do total (tem precedência sobre downPayment). */
-  downPaymentPct: z.number().min(0).max(100).optional(),
+  /** Condições a calcular; sem isso, as 3 padrão da clínica. */
+  conditions: z
+    .array(
+      z.object({
+        method: z.enum(["avista", "cartao", "boleto"]),
+        installments: z.number().int().min(1).default(1),
+        /** null/ausente = entrada mínima da clínica no parcelado direto, zero no cartão */
+        downPayment: z.number().min(0).nullable().optional(),
+        /** Entrada em % do total (tem precedência sobre downPayment). */
+        downPaymentPct: z.number().min(0).max(100).nullable().optional(),
+        instrument: z.enum(OWN_INSTRUMENTS).nullable().optional(),
+      }),
+    )
+    .max(MAX_CONDITIONS)
+    .optional(),
 });
 api.post("/payment/scenarios", h(async (req, res) => {
   const clinic = await getDefaultClinic();
   const cfg = paymentConfigOf(clinic);
   const body = scenariosSchema.parse(req.body);
   const minDown = minimumDownPayment(body.total, cfg);
-  const asked = body.downPaymentPct !== undefined ? downPaymentFromPct(body.total, body.downPaymentPct) : (body.downPayment ?? minDown);
-  const down = Math.min(body.total, Math.max(minDown, asked));
-  const scenarios = buildScenarios(body.total, cfg, { cardInstallments: body.cardInstallments, ownInstallments: body.ownInstallments, downPayment: down });
-  // tabela completa de cartão para o seletor
-  const cardTable = Array.from({ length: maxCardInstallments(cfg) }, (_, i) => cardScenario(body.total, i + 1, cfg));
-  const ownTable = Array.from({ length: cfg.maxOwnInstallments }, (_, i) => ownInstallmentScenario(body.total, i + 1, down, cfg));
-  res.json({ scenarios, cardTable, ownTable, minDownPayment: minDown, minDownPaymentPct: body.total > 0 ? Math.round((minDown / body.total) * 10000) / 100 : cfg.minDownPaymentPct, downPayment: down });
+  const conditions: PaymentCondition[] = body.conditions
+    ? body.conditions.map((c) => {
+        if (c.method === "avista") return { method: c.method, installments: 1, downPayment: 0 };
+        const asked = c.downPaymentPct != null ? downPaymentFromPct(body.total, c.downPaymentPct) : (c.downPayment ?? (c.method === "boleto" ? minDown : 0));
+        return { method: c.method, installments: c.installments, downPayment: Math.min(body.total, asked), ...(c.method === "boleto" && c.instrument ? { instrument: c.instrument } : {}) };
+      })
+    : defaultConditions(body.total, cfg);
+  // uma condição inválida (ex.: entrada igual ao total no cartão) não derruba as outras
+  const scenarios = conditions.map((c) => {
+    try {
+      return scenarioOf(body.total, c, cfg);
+    } catch (e) {
+      return { error: (e as Error).message };
+    }
+  });
+  res.json({ conditions, scenarios, minDownPayment: minDown, minDownPaymentPct: body.total > 0 ? Math.round((minDown / body.total) * 10000) / 100 : cfg.minDownPaymentPct });
 }));
 
 // ── Propostas ────────────────────────────────────────────────────────────────
@@ -334,6 +355,13 @@ api.post("/risk/:patientId/message", h(async (req, res) => {
 }));
 
 // Relatório comercial: ?days=30|90|365|0 (0 = tudo) &dentistId=
+// Casos parecidos: números da própria clínica para o plano em montagem (sem IA)
+const similarSchema = z.object({ total: z.number().min(0), items: z.array(z.object({ name: z.string().max(200), total: z.number().min(0) })).min(1).max(80) });
+api.post("/insights/similar", h(async (req, res) => {
+  const clinic = await getDefaultClinic();
+  res.json(await similarFor(clinic.id, similarSchema.parse(req.body)));
+}));
+
 api.get("/reports", h(async (req, res) => {
   const clinic = await getDefaultClinic();
   const days = Math.min(3650, Math.max(0, Number(req.query.days ?? 90) || 0));

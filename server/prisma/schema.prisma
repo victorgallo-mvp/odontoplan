@@ -71,6 +71,10 @@ model ClinicSettings {
   minDownPaymentMode  String  @default("pct") @map("min_down_payment_mode")
   minDownPaymentFixed Float   @default(0) @map("min_down_payment_fixed")
   maxOwnInstallments  Int     @default(10) @map("max_own_installments")
+  /// Cartão sem acréscimo até N parcelas, mesmo repassando a taxa (0 = nunca)
+  cardInterestFreeUpTo Int    @default(0) @map("card_interest_free_up_to")
+  /// Proposta vencida há mais de N dias sem decisão conta como "sem resposta" nos relatórios
+  noResponseDays      Int     @default(15) @map("no_response_days")
   proposalValidityDays Int    @default(30) @map("proposal_validity_days")
   priceAlertTolerancePct Float @default(10) @map("price_alert_tolerance_pct")
 
@@ -242,6 +246,10 @@ model Proposal {
   downPayment      Float?  @map("down_payment")
   installmentValue Float?  @map("installment_value")
   finalAmount      Float?  @map("final_amount") // total após desconto à vista / repasse de taxa
+  /// Instrumento das parcelas diretas da condição escolhida: boleto | pix | cheque | carne
+  paymentInstrument String? @map("payment_instrument")
+  /// JSON com as condições oferecidas ao paciente (src/domain/payment.ts). null = as 3 padrão.
+  paymentOptions    String? @map("payment_options")
 
   // Apresentação ao paciente
   /// mode: "rapido" (orçamento de 1 página) | "completo" (plano didático)

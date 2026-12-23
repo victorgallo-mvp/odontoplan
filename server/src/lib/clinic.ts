@@ -35,6 +35,7 @@ export function paymentConfigOf(clinic: ClinicWithSettings): PaymentConfig {
     minDownPaymentMode: s.minDownPaymentMode === "fixed" ? "fixed" : "pct",
     minDownPaymentFixed: s.minDownPaymentFixed,
     maxOwnInstallments: s.maxOwnInstallments,
+    cardInterestFreeUpTo: s.cardInterestFreeUpTo,
     cardFees: clinic.cardFeeTiers.map((t) => ({ installments: t.installments, feePct: t.feePct })),
   };
 }

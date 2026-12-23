@@ -4,7 +4,7 @@ import { brl0, pct } from "../lib/format";
 import type { Dentist } from "../lib/types";
 import { Badge, Card, Select, Spinner, cx } from "../components/ui";
 
-interface Slice { key: string; label: string; count: number; decided: number; accepted: number; rate: number | null; value: number; acceptedValue: number }
+interface Slice { key: string; label: string; count: number; decided: number; accepted: number; noResponse: number; rate: number | null; value: number; acceptedValue: number }
 interface Report {
   periodDays: number;
   totals: Slice;
@@ -15,6 +15,7 @@ interface Report {
   byDiscount: (Slice & { discountValue: number })[];
   procedures: { name: string; quoted: number; accepted: number; declined: number; pending: number; rate: number | null; quotedValue: number; acceptedValue: number }[];
   dentists: (Slice & { avgTicket: number; avgDiscountPct: number })[];
+  noResponse: { days: number; count: number; value: number };
   open: { count: number; value: number; expiredCount: number; expiredValue: number; avgDaysToApprove: number | null; medianDaysToApprove: number | null };
 }
 
@@ -130,7 +131,14 @@ export default function Relatorios() {
             </ol>
           </Card>
 
-          <div className="mt-4 grid gap-4 md:grid-cols-3">
+          <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="card p-5">
+              <div className="text-[13px] text-ink-2">Sem resposta</div>
+              <div className={cx("num mt-1 text-[26px] font-semibold leading-tight", data.noResponse.count > 0 && "text-rose")}>{brl0(data.noResponse.value)}</div>
+              <div className="mt-1 text-xs text-mute">
+                {data.noResponse.count} vencidas há mais de {data.noResponse.days} dias. Contam como não fechadas na taxa de aprovação.
+              </div>
+            </div>
             <div className="card p-5">
               <div className="text-[13px] text-ink-2">Parado em orçamento aberto</div>
               <div className="num mt-1 text-[26px] font-semibold leading-tight">{brl0(data.open.value)}</div>
@@ -139,7 +147,7 @@ export default function Relatorios() {
             <div className="card p-5">
               <div className="text-[13px] text-ink-2">Abertos e vencidos</div>
               <div className={cx("num mt-1 text-[26px] font-semibold leading-tight", data.open.expiredCount > 0 && "text-amber")}>{brl0(data.open.expiredValue)}</div>
-              <div className="mt-1 text-xs text-mute">{data.open.expiredCount} com a validade já passada</div>
+              <div className="mt-1 text-xs text-mute">{data.open.expiredCount} com a validade passada há até {data.noResponse.days} dias: ainda dá para retomar</div>
             </div>
             <div className="card p-5">
               <div className="text-[13px] text-ink-2">Tempo até aprovar</div>

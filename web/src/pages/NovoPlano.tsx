@@ -1,17 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CondicoesPagamento, initialConditions, paymentPayload, type CondDraft, type PaymentSim } from "../components/CondicoesPagamento";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { useClinic } from "../lib/clinic";
 import { ageFrom, brl, relativeDays } from "../lib/format";
 import { parseTeeth, regionNote, toothFillsOf } from "../lib/teeth";
 import { MODE_LABEL, OPTION_LABEL, QUICK_OPTIONS, planSections, recommend, suggestedKinds, unavailable, type DocContext } from "../lib/presentation";
-import { CATEGORIES, CATEGORY_COLOR, CATEGORY_LABEL, type Category, type Dentist, type Mode, type ModelCase, type PatientImage, type PatientLite, type PaymentMethod, type PlanTemplate, type Procedure, type Scenario, type Toggles } from "../lib/types";
+import { CATEGORIES, CATEGORY_COLOR, CATEGORY_LABEL, type Category, type Dentist, type Mode, type ModelCase, type PatientImage, type PatientLite, type PlanTemplate, type Procedure, type Toggles } from "../lib/types";
 import { Badge, Button, Card, Field, Input, Modal, Select, cx, useToast } from "../components/ui";
 import { GenerateOptions } from "../components/GenerateOptions";
 import { ImagePicker } from "../components/ImagePicker";
 import { Odontograma, OdontogramaLegend, ToothPicker } from "../components/Odontograma";
 
-type Sim = { scenarios: Scenario[]; minDownPayment: number; minDownPaymentPct: number; downPayment: number };
+type Similar =
+  | { enough: false; decided: number; needed: number }
+  | { enough: true; basis: string; exact: boolean; decided: number; accepted: number; lost: number; noResponse: number; rate: number; avgDiscountPct: number | null; avgTicket: number | null; medianDaysToApprove: number | null; topPayment: { label: string; count: number; share: number } | null };
 
 type Item = { key: string; procedureId: string; quantity: number; unitPrice: number; toothRegion: string };
 type Phase = { key: string; name: string; items: Item[] };
@@ -35,13 +38,11 @@ export default function NovoPlano() {
   const [phases, setPhases] = useState<Phase[]>([{ key: nk(), name: `Fase 1 — ${PHASE_SUGGESTIONS[0]}`, items: [] }]);
   const [discount, setDiscount] = useState(0);
   const [picker, setPicker] = useState<string | null>(null);
-  const [method, setMethod] = useState<PaymentMethod>("cartao");
-  const [cardN, setCardN] = useState(10);
-  const [ownN, setOwnN] = useState(6);
-  // Entrada: em R$ ou em % do total; null = usar o mínimo da clínica
-  const [downMode, setDownMode] = useState<"brl" | "pct">("pct");
-  const [downValue, setDownValue] = useState<number | null>(null);
-  const [sim, setSim] = useState<Sim | null>(null);
+  // Condições de pagamento oferecidas; a marcada é a sugerida ao paciente
+  const [conds, setConds] = useState<CondDraft[]>([]);
+  const [chosenCond, setChosenCond] = useState("");
+  const [sim, setSim] = useState<PaymentSim | null>(null);
+  const [similar, setSimilar] = useState<Similar | null>(null);
   const [saving, setSaving] = useState(false);
   const [toothFor, setToothFor] = useState<{ phaseKey: string; itemKey: string } | null>(null);
   const [templates, setTemplates] = useState<PlanTemplate[]>([]);
@@ -54,6 +55,8 @@ export default function NovoPlano() {
   const [custom, setCustom] = useState<Partial<Record<Mode, Toggles>>>({});
   const [advice, setAdvice] = useState<{ mode: Mode; reason: string } | null>(null);
   const [asking, setAsking] = useState(false);
+  // Tipo de documento: null = segue a sugestão; vira fixo quando o dentista escolhe
+  const [pickedMode, setPickedMode] = useState<Mode | null>(null);
 
   useEffect(() => {
     api.get<Procedure[]>("/procedures").then(setProcedures);
@@ -88,27 +91,28 @@ export default function NovoPlano() {
   const total = Math.max(0, Math.round((subtotal - discount) * 100) / 100);
   const itemCount = phases.reduce((s, p) => s + p.items.length, 0);
 
-  // Simulador (debounce)
-  const simReq = useRef(0);
   useEffect(() => {
-    const id = ++simReq.current;
-    const t = setTimeout(() => {
-      api
-        .post<Sim>("/payment/scenarios", { total, cardInstallments: cardN, ownInstallments: ownN, ...(downValue === null ? {} : downMode === "pct" ? { downPaymentPct: Math.min(100, downValue) } : { downPayment: downValue }) })
-        .then((r) => {
-          if (id === simReq.current) setSim(r);
-        })
-        .catch(() => {});
-    }, 150);
-    return () => clearTimeout(t);
-  }, [total, cardN, ownN, downMode, downValue]);
+    if (!clinic || conds.length) return;
+    const start = initialConditions(clinic);
+    setConds(start);
+    setChosenCond(start[1].key); // cartão, como sempre foi
+  }, [clinic, conds.length]);
 
-  function switchDownMode(mode: "brl" | "pct") {
-    if (mode === downMode) return;
-    // converte o valor digitado para a nova unidade
-    if (downValue !== null && sim) setDownValue(mode === "pct" ? (total > 0 ? Math.round((sim.downPayment / total) * 1000) / 10 : null) : sim.downPayment);
-    setDownMode(mode);
-  }
+  // Casos parecidos na própria clínica (debounce): só números do histórico, sem IA
+  const similarKey = useMemo(() => JSON.stringify(phases.flatMap((p) => p.items).map((i) => [i.procedureId, i.quantity, i.unitPrice])), [phases]);
+  useEffect(() => {
+    const items = phases.flatMap((p) => p.items).map((i) => ({ name: procById.get(i.procedureId)?.name ?? "", total: i.unitPrice * i.quantity })).filter((i) => i.name);
+    if (!items.length) return setSimilar(null);
+    let alive = true;
+    const t = setTimeout(() => {
+      api.post<Similar>("/insights/similar", { total, items }).then((r) => alive && setSimilar(r)).catch(() => {});
+    }, 400);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [similarKey, total, procById]);
 
   // Odontograma de cada fase: dentes dos itens daquela fase, coloridos pelo tipo de tratamento
   const categoryOf = (it: Item): Category => procById.get(it.procedureId)?.category ?? "clinico";
@@ -188,6 +192,7 @@ export default function NovoPlano() {
     needsTeeth: allItems.some((i) => ["implante", "restauracao", "endodontia", "exodontia", "protese"].includes(procById.get(i.procedureId)?.group ?? "")) && !allItems.some((i) => parseTeeth(i.toothRegion).length > 0),
   });
   const suggestion = advice ?? auto;
+  const docMode: Mode = pickedMode ?? suggestion?.mode ?? "completo";
   const effective = (m: Mode): Toggles => custom[m] ?? clinic!.presentation.defaults[m];
   // Opções rápidas valem para os dois documentos.
   function setQuick(key: keyof Toggles, value: boolean) {
@@ -209,6 +214,7 @@ export default function NovoPlano() {
         modelCases: docCtx.modelCases,
       });
       setCustom((c) => ({ ...c, [r.mode]: { ...(c[r.mode] ?? clinic.presentation.defaults[r.mode]), ...r.toggles } }));
+      setPickedMode(null);
       setAdvice({ mode: r.mode, reason: r.reason || "sugestão da IA aplicada às opções" });
       toast("Sugestão da IA aplicada. Confira as opções antes de gerar.");
     } catch (e) {
@@ -221,7 +227,8 @@ export default function NovoPlano() {
   async function generate(mode: Mode) {
     if (!patient) return toast("Selecione um paciente", "error");
     if (itemCount === 0) return toast("Adicione ao menos um procedimento", "error");
-    const chosen = sim?.scenarios.find((s) => s.method === method);
+    const payment = paymentPayload(conds, chosenCond, sim);
+    if (!payment) return toast("Confira as condições de pagamento: a sugerida precisa estar válida", "error");
     setSaving(true);
     try {
       const res = await api.post<{ id: string; textsSource: "ai" | "fallback" }>("/proposals", {
@@ -230,9 +237,7 @@ export default function NovoPlano() {
         title,
         phases: phases.filter((p) => p.items.length).map((p) => ({ name: p.name, items: p.items.map((i) => ({ procedureId: i.procedureId, quantity: i.quantity, unitPrice: i.unitPrice, toothRegion: i.toothRegion || null })) })),
         discount,
-        paymentMethod: method,
-        installments: method === "avista" ? 1 : method === "cartao" ? cardN : ownN,
-        downPayment: method === "boleto" ? (chosen?.downPayment ?? sim?.downPayment ?? sim?.minDownPayment ?? 0) : 0,
+        ...payment,
         mode,
         // sem "Personalizar", vale o padrão da clínica para o modo; as imagens escolhidas vão sempre
         options: { ...(custom[mode] ?? {}), imageIds },
@@ -252,12 +257,12 @@ export default function NovoPlano() {
     <div className="mx-auto max-w-7xl px-4 py-5 pb-28 sm:px-8 sm:py-8 lg:pb-8">
       <header className="mb-6">
         <h1 className="text-2xl font-semibold">Novo plano de tratamento</h1>
-        <p className="mt-1 text-sm text-ink-2">Monte o plano em fases, confira os valores contra a tabela e simule as condições antes de gerar a proposta.</p>
+        <p className="mt-1 text-sm text-ink-2">Quatro passos: paciente e documento, tratamento, pagamento e apresentação. Tudo já vem preenchido com o padrão da clínica.</p>
       </header>
 
       <div className="grid gap-6 lg:grid-cols-[1fr_360px]">
         <div className="space-y-5">
-          <Card title="Paciente e responsável">
+          <Card title={<Step n={1}>Paciente e documento</Step>}>
             <div className="grid gap-4 md:grid-cols-[1fr_260px]">
               <div className="relative">
                 <Field label="Paciente">
@@ -321,7 +326,45 @@ export default function NovoPlano() {
             <Field label="Queixa principal (opcional)" className="mt-4" hint="Nas palavras do paciente. Aparece no início da apresentação.">
               <Input value={complaint} onChange={(e) => setComplaint(e.target.value)} maxLength={600} placeholder="ex.: quero voltar a mastigar do lado direito e fechar o espaço da frente" />
             </Field>
+            <div className="mt-4">
+              <span className="mb-1.5 block text-[13px] font-medium text-ink-2">Tipo de documento</span>
+              <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Tipo de documento">
+                {(["completo", "rapido"] as Mode[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    role="radio"
+                    aria-checked={docMode === m}
+                    onClick={() => setPickedMode(m)}
+                    className={cx("rounded-lg border p-3 text-left transition-colors", docMode === m ? "border-brand bg-brand-soft/60" : "border-line hover:border-line-2")}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className={cx("h-4 w-4 shrink-0 rounded-full border", docMode === m ? "border-brand bg-brand" : "border-line-2")} />
+                      <span className="text-sm font-medium">{MODE_LABEL[m]}</span>
+                      {suggestion?.mode === m && <Badge tone="brand">sugerido</Badge>}
+                    </span>
+                    <span className="mt-1 block text-xs text-ink-2">{m === "completo" ? "Apresentação didática: explicações, imagens, odontograma e cronograma." : "Uma página com procedimentos, valores e condições."}</span>
+                  </button>
+                ))}
+              </div>
+              {suggestion && (
+                <p className="mt-2 text-xs text-mute">
+                  {advice ? "Sugestão da IA" : "Sugestão"}: {MODE_LABEL[suggestion.mode].toLowerCase()} ({suggestion.reason}).{" "}
+                  {pickedMode && pickedMode !== suggestion.mode ? (
+                    <button type="button" onClick={() => setPickedMode(null)} className="font-medium text-brand hover:underline">
+                      Usar a sugestão
+                    </button>
+                  ) : (
+                    !pickedMode && "Acompanha os procedimentos que você adicionar."
+                  )}
+                </p>
+              )}
+            </div>
           </Card>
+
+          <h2 className="!mt-7 px-1 text-[15px] font-semibold">
+            <Step n={2}>Tratamento</Step>
+          </h2>
 
           {phases.map((phase, idx) => (
             <Card
@@ -495,94 +538,73 @@ export default function NovoPlano() {
             )}
           </Card>
 
-          <Card title="Simulador de pagamento" className="mt-4">
-            <p className="mb-3 text-xs text-mute">Cálculo determinístico com as taxas e regras configuradas da clínica. Escolha a condição sugerida para a proposta.</p>
-            <div className="space-y-2">
-              {sim?.scenarios.map((s) => {
-                const selected = s.method === method;
-                return (
-                  <button
-                    key={s.method}
-                    onClick={() => setMethod(s.method)}
-                    className={cx("w-full rounded-lg border p-3 text-left transition-colors", selected ? "border-brand bg-brand-soft/60" : "border-line hover:border-line-2")}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-medium">{s.label}</span>
-                      <span className={cx("h-4 w-4 rounded-full border", selected ? "border-brand bg-brand" : "border-line-2")} />
-                    </div>
-                    <div className="mt-1 flex items-baseline justify-between">
-                      <span className="num text-lg font-semibold">
-                        {s.installments > 1 ? `${s.installments}× ${brl(s.installmentValue)}` : brl(s.total)}
-                      </span>
-                      <span className="num text-xs text-ink-2">total {brl(s.total)}</span>
-                    </div>
-                    <div className="mt-0.5 text-xs text-mute">
-                      {s.method === "avista" && `${Math.abs(s.ratePct)}% de desconto`}
-                      {s.method === "cartao" && `taxa ${s.ratePct}% repassada · clínica recebe ${brl(s.clinicNet)}`}
-                      {s.method === "boleto" && `entrada ${brl(s.downPayment)} + ${s.installments}× sem juros`}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="mt-3 grid grid-cols-2 gap-3">
-              <Field label="Parcelas no cartão">
-                <Select value={cardN} onChange={(e) => setCardN(Number(e.target.value))}>
-                  {(clinic?.cardFeeTiers ?? []).map((t) => (
-                    <option key={t.installments} value={t.installments}>
-                      {t.installments}× · {t.feePct}%
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Parcelas no boleto/pix">
-                <Select value={ownN} onChange={(e) => setOwnN(Number(e.target.value))}>
-                  {Array.from({ length: clinic?.settings.maxOwnInstallments ?? 10 }, (_, i) => i + 1).map((n) => (
-                    <option key={n} value={n}>
-                      {n}×
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            </div>
-            <div className="mt-3">
-              <div className="mb-1.5 flex items-center justify-between">
-                <label htmlFor="entrada" className="text-[13px] font-medium text-ink-2">
-                  Entrada no boleto/pix
-                </label>
-                <div className="flex overflow-hidden rounded-md border border-line-2 text-xs" role="group" aria-label="Unidade da entrada">
-                  {(["pct", "brl"] as const).map((m) => (
-                    <button key={m} type="button" onClick={() => switchDownMode(m)} aria-pressed={downMode === m} className={cx("px-2.5 py-1 font-medium", downMode === m ? "bg-ink text-white" : "bg-card text-ink-2 hover:bg-paper")}>
-                      {m === "pct" ? "%" : "R$"}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <Input
-                id="entrada"
-                type="number"
-                min={0}
-                max={downMode === "pct" ? 100 : undefined}
-                step={downMode === "pct" ? 5 : 50}
-                value={downValue ?? (downMode === "pct" ? (sim?.minDownPaymentPct ?? 0) : (sim?.minDownPayment ?? 0))}
-                onChange={(e) => setDownValue(e.target.value === "" ? null : Math.max(0, Number(e.target.value) || 0))}
-                className="num"
-              />
-              <p className="mt-1 text-xs text-mute">
-                {sim && total > 0 ? (downMode === "pct" ? `= ${brl(sim.downPayment)}` : `= ${((sim.downPayment / total) * 100).toFixed(1).replace(".", ",")}% do total`) : "–"}
-                {" · "}mínimo {clinic?.settings.minDownPaymentMode === "fixed" ? brl(sim?.minDownPayment ?? 0) : `${clinic?.settings.minDownPaymentPct ?? 0}% (${brl(sim?.minDownPayment ?? 0)})`}
-              </p>
-            </div>
+          <Card title={<Step n={3}>Pagamento</Step>} className="mt-4">
+            <p className="mb-3 text-xs text-mute">Todas as condições abaixo aparecem na proposta; a marcada vai como sugerida. Dá para mudar depois, na negociação.</p>
+            {clinic && conds.length > 0 && <CondicoesPagamento clinic={clinic} total={total} value={conds} onChange={setConds} chosen={chosenCond} onChosen={setChosenCond} onSim={setSim} />}
           </Card>
 
+          {similar && (
+            <Card title="Casos parecidos na clínica" className="mt-4">
+              {similar.enough ? (
+                <>
+                  <div className="text-xs text-mute">
+                    {similar.basis} · {similar.decided} propostas decididas
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-2">
+                    <span className="num text-2xl font-semibold">{Math.round(similar.rate * 100)}%</span>
+                    <span className="text-sm text-ink-2">
+                      aprovadas ({similar.accepted} de {similar.decided})
+                    </span>
+                  </div>
+                  <dl className="mt-3 space-y-1.5 text-[13px]">
+                    {similar.topPayment && (
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-ink-2">Forma mais aceita</dt>
+                        <dd className="text-right">
+                          {similar.topPayment.label} <span className="num text-xs text-mute">({similar.topPayment.count} de {similar.accepted})</span>
+                        </dd>
+                      </div>
+                    )}
+                    {similar.avgDiscountPct !== null && (
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-ink-2">Desconto médio de quem fechou</dt>
+                        <dd className="num">{similar.avgDiscountPct.toFixed(1).replace(".", ",")}%</dd>
+                      </div>
+                    )}
+                    {similar.medianDaysToApprove !== null && (
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-ink-2">Tempo até aprovar</dt>
+                        <dd className="num">{similar.medianDaysToApprove === 0 ? "no mesmo dia" : `${similar.medianDaysToApprove} dias`}</dd>
+                      </div>
+                    )}
+                    {similar.noResponse > 0 && (
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-ink-2">Ficaram sem resposta</dt>
+                        <dd className="num">{similar.noResponse}</dd>
+                      </div>
+                    )}
+                  </dl>
+                  <p className="mt-3 text-xs text-mute">
+                    {!similar.exact && "Poucos casos com o mesmo tratamento e valor, então a comparação foi ampliada. "}
+                    {similar.decided < 20 ? "Amostra pequena: use como referência, não como regra." : "Números do histórico da própria clínica."}
+                  </p>
+                </>
+              ) : (
+                <p className="text-sm text-ink-2">
+                  Ainda sem dados suficientes. A clínica tem {similar.decided} {similar.decided === 1 ? "proposta decidida" : "propostas decididas"}; a comparação aparece a partir de {similar.needed}.
+                </p>
+              )}
+            </Card>
+          )}
+
           {clinic && (
-            <Card title="Na apresentação" className="mt-4">
+            <Card title={<Step n={4}>Apresentação</Step>} action={<span className="text-xs text-mute">{MODE_LABEL[docMode]}</span>} className="mt-4">
               <div className="-mt-1 space-y-1.5">
                 {QUICK_OPTIONS.map((k) => {
                   const why = unavailable(k, docCtx);
                   return (
                     <label key={k} className={cx("flex items-start gap-2 text-sm", why && "text-mute")}>
-                      <input type="checkbox" className="mt-0.5" checked={effective("completo")[k] && !why} disabled={!!why} onChange={(e) => setQuick(k, e.target.checked)} />
+                      <input type="checkbox" className="mt-0.5" checked={effective(docMode)[k] && !why} disabled={!!why} onChange={(e) => setQuick(k, e.target.checked)} />
                       <span>
                         {OPTION_LABEL[k]}
                         {k === "itemValues" && !why && <span className="block text-xs text-mute">Desligado, o paciente vê só o total.</span>}
@@ -593,7 +615,7 @@ export default function NovoPlano() {
                 })}
               </div>
               <div className="mt-3 flex flex-wrap gap-2">
-                <Button size="sm" onClick={() => setCustomize({ mode: suggestion?.mode ?? "completo", toggles: effective(suggestion?.mode ?? "completo") })}>
+                <Button size="sm" onClick={() => setCustomize({ mode: docMode, toggles: effective(docMode) })}>
                   Mais opções
                 </Button>
                 {clinic.ai.enabled && (
@@ -614,23 +636,15 @@ export default function NovoPlano() {
                   </Button>
                 )}
               </div>
-              {suggestion && (
-                <p className="mt-3 rounded-md bg-brand-soft/60 px-3 py-2 text-xs text-brand-2">
-                  <strong>{advice ? "Sugestão da IA" : "Sugestão"}: {MODE_LABEL[suggestion.mode]}</strong> ({suggestion.reason}).
-                  {!advice && auto && auto.tips.length > 0 && <> Vale {auto.tips.join(" e ")}.</>}
-                </p>
-              )}
+              {!advice && auto && auto.tips.length > 0 && <p className="mt-3 rounded-md bg-brand-soft/60 px-3 py-2 text-xs text-brand-2">Vale {auto.tips.join(" e ")}.</p>}
             </Card>
           )}
 
-          <div className="mt-4 grid gap-2 max-lg:hidden">
-            {(suggestion?.mode === "rapido" ? (["rapido", "completo"] as Mode[]) : (["completo", "rapido"] as Mode[])).map((m, i) => (
-              <Button key={m} variant={i === 0 ? "primary" : "secondary"} size="lg" disabled={saving || !patient || itemCount === 0} onClick={() => void generate(m)} title={m === "completo" ? "Apresentação didática para o paciente" : "Uma página com valores e condições"}>
-                {saving && i === 0 ? "Gerando…" : MODE_LABEL[m]}
-                {clinic && itemCount > 0 && <span className="text-xs font-normal opacity-80">· {planSections(m, effective(m), docCtx).reduce((n, x) => n + x.pages, 0)} pág.</span>}
-              </Button>
-            ))}
-          </div>
+          <Button variant="primary" size="lg" className="mt-4 w-full max-lg:hidden" disabled={saving || !patient || itemCount === 0} onClick={() => void generate(docMode)}>
+            {saving ? "Gerando…" : `Gerar ${MODE_LABEL[docMode].toLowerCase()}`}
+            {clinic && itemCount > 0 && <span className="text-xs font-normal opacity-80">· {planSections(docMode, effective(docMode), docCtx).reduce((n, x) => n + x.pages, 0)} pág.</span>}
+          </Button>
+          {(!patient || itemCount === 0) && <p className="mt-2 text-center text-xs text-mute max-lg:hidden">{!patient ? "Falta escolher o paciente (passo 1)." : "Falta adicionar um procedimento (passo 2)."}</p>}
         </aside>
       </div>
 
@@ -640,11 +654,8 @@ export default function NovoPlano() {
           <div className="text-[11px] text-mute">Total do plano</div>
           <div className="num truncate text-lg font-semibold leading-tight">{brl(total)}</div>
         </div>
-        <Button size="sm" disabled={saving || !patient || itemCount === 0} onClick={() => void generate("rapido")}>
-          Rápido
-        </Button>
-        <Button variant="primary" disabled={saving || !patient || itemCount === 0} onClick={() => void generate("completo")}>
-          {saving ? "Gerando…" : "Plano completo"}
+        <Button variant="primary" disabled={saving || !patient || itemCount === 0} onClick={() => void generate(docMode)}>
+          {saving ? "Gerando…" : docMode === "completo" ? "Gerar plano" : "Gerar orçamento"}
         </Button>
       </div>
 
@@ -652,7 +663,10 @@ export default function NovoPlano() {
         <Modal open onClose={() => setCustomize(null)} title="Personalizar a apresentação" width="max-w-4xl">
           <GenerateOptions
             mode={customize.mode}
-            onMode={(mode) => setCustomize({ mode, toggles: custom[mode] ?? clinic.presentation.defaults[mode] })}
+            onMode={(mode) => {
+              setPickedMode(mode);
+              setCustomize({ mode, toggles: custom[mode] ?? clinic.presentation.defaults[mode] });
+            }}
             toggles={customize.toggles}
             onToggles={(toggles) => {
               setCustomize({ ...customize, toggles });
@@ -734,5 +748,15 @@ function ProcedurePicker({ procedures, onPick, onClose }: { procedures: Procedur
         {list.length === 0 && <div className="px-3 py-4 text-center text-xs text-mute">Nenhum procedimento encontrado.</div>}
       </div>
     </div>
+  );
+}
+
+/** Título de passo: número em círculo + nome. */
+function Step({ n, children }: { n: number; children: React.ReactNode }) {
+  return (
+    <span className="flex items-center gap-2">
+      <span className="num flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-ink text-[11px] font-semibold text-white">{n}</span>
+      {children}
+    </span>
   );
 }

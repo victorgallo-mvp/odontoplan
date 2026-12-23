@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCommercialReport, type ReportProposal } from "./reports.js";
+import { buildCommercialReport, similarCases, type ReportProposal, type SimilarProposal } from "./reports.js";
 
 const now = new Date("2026-12-21T12:00:00Z");
 const d = (daysAgo: number) => new Date(now.getTime() - daysAgo * 86_400_000);
@@ -65,5 +65,76 @@ describe("buildCommercialReport", () => {
     const empty = buildCommercialReport([], now);
     expect(empty.totals.rate).toBeNull();
     expect(empty.open.avgDaysToApprove).toBeNull();
+  });
+});
+
+describe("sem resposta", () => {
+  const list = [
+    p({ stage: "aceita", decidedAt: d(3), items: [item("Limpeza", 300, "aceito")] }),
+    p({ stage: "apresentada", validUntil: d(5), items: [item("Implante", 3000)] }), // vencida há 5 dias: ainda aberta
+    p({ stage: "apresentada", validUntil: d(40), items: [item("Implante", 4000)] }), // vencida há 40 dias: sem resposta
+  ];
+  it("vencida há mais de N dias conta como decidida e sai das abertas", () => {
+    const r = buildCommercialReport(list, now, 15);
+    expect(r.noResponse).toEqual({ days: 15, count: 1, value: 4000 });
+    expect(r.totals.decided).toBe(2);
+    expect(r.totals.rate).toBeCloseTo(0.5);
+    expect(r.open.count).toBe(1);
+    expect(r.open.expiredCount).toBe(1);
+  });
+  it("o prazo é configurável", () => {
+    const r = buildCommercialReport(list, now, 3);
+    expect(r.noResponse.count).toBe(2);
+    expect(r.totals.rate).toBeCloseTo(1 / 3);
+    expect(r.open.count).toBe(0);
+  });
+});
+
+describe("similarCases", () => {
+  const sp = (mainGroup: string, total: number, outcome: "ok" | "lost" | "silent" | "open", over: Partial<ReportProposal> = {}): SimilarProposal => ({
+    ...p({
+      stage: outcome === "ok" ? "aceita" : outcome === "lost" ? "perdida" : "apresentada",
+      decidedAt: outcome === "ok" ? d(10) : null,
+      validUntil: outcome === "silent" ? d(40) : d(-10),
+      items: [item("x", total, outcome === "ok" ? "aceito" : outcome === "lost" ? "recusado" : "pendente")],
+      ...over,
+    }),
+    mainGroup,
+  });
+  const target = { mainGroup: "implante", groupLabel: "Implante", total: 4000 };
+
+  it("sem amostra mínima, não conclui nada", () => {
+    const r = similarCases([sp("implante", 4000, "ok"), sp("implante", 4000, "open")], target, now);
+    expect(r).toEqual({ enough: false, decided: 1, needed: 8 });
+  });
+
+  it("usa os casos do mesmo tratamento e valor parecido quando há amostra", () => {
+    const history = [
+      ...Array.from({ length: 5 }, () => sp("implante", 4500, "ok", { paymentMethod: "boleto", referenceTotal: 5000, subtotal: 5000, total: 4500 })),
+      sp("implante", 3000, "ok", { paymentMethod: "avista" }),
+      sp("implante", 5000, "lost"),
+      sp("implante", 6000, "silent"),
+      sp("implante", 20000, "lost"), // fora da faixa de valor
+      sp("clareamento", 4000, "lost"),
+    ];
+    const r = similarCases(history, target, now);
+    if (!r.enough) throw new Error("deveria ter amostra");
+    expect(r.exact).toBe(true);
+    expect(r.decided).toBe(8);
+    expect(r.accepted).toBe(6);
+    expect(r.noResponse).toBe(1);
+    expect(r.rate).toBeCloseTo(0.75);
+    expect(r.topPayment).toMatchObject({ method: "boleto", count: 5 });
+    expect(r.avgDiscountPct).toBeCloseTo(8.33, 1); // cinco com 10% e um sem desconto
+    expect(r.medianDaysToApprove).toBe(10);
+  });
+
+  it("alarga o critério quando o tratamento tem poucos casos", () => {
+    const history = [sp("implante", 4000, "ok"), ...Array.from({ length: 8 }, () => sp("ortodontia", 4200, "lost"))];
+    const r = similarCases(history, target, now);
+    if (!r.enough) throw new Error("deveria ter amostra");
+    expect(r.exact).toBe(false);
+    expect(r.basis).toBe("Planos de valor parecido");
+    expect(r.decided).toBe(9);
   });
 });

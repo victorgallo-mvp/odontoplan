@@ -17,15 +17,40 @@ export interface PaymentConfig {
   minDownPaymentMode?: "pct" | "fixed";
   minDownPaymentFixed?: number;
   maxOwnInstallments: number; // máx. de parcelas no boleto/pix próprio
+  /** Cartão sem acréscimo até N parcelas, mesmo com o repasse ligado (0 = nunca). */
+  cardInterestFreeUpTo?: number;
   cardFees: CardFeeTier[];
 }
+
+/** Como as parcelas diretas com a clínica são cobradas. */
+export const OWN_INSTRUMENTS = ["boleto", "pix", "cheque", "carne"] as const;
+export type OwnInstrument = (typeof OWN_INSTRUMENTS)[number];
+export const INSTRUMENT_LABEL: Record<OwnInstrument, string> = { boleto: "boleto", pix: "Pix", cheque: "cheque", carne: "carnê" };
+export const isInstrument = (v: unknown): v is OwnInstrument => OWN_INSTRUMENTS.includes(v as OwnInstrument);
+
+/**
+ * Uma condição oferecida ao paciente. "boleto" é o parcelamento direto com a
+ * clínica (o instrumento diz se é boleto, Pix, cheque ou carnê). A entrada vale
+ * para o cartão e para o parcelamento direto.
+ */
+export interface PaymentCondition {
+  method: PaymentMethod;
+  installments: number;
+  downPayment: number;
+  instrument?: OwnInstrument | null;
+}
+export const MAX_CONDITIONS = 6;
 
 export interface PaymentScenario {
   method: PaymentMethod;
   label: string;
   installments: number;
-  /** Entrada (apenas boleto/pix próprio). */
+  /** Entrada em R$ (cartão ou parcelamento direto). */
   downPayment: number;
+  /** Instrumento das parcelas diretas (null no à vista e no cartão, e em propostas antigas). */
+  instrument: OwnInstrument | null;
+  /** Entrada abaixo do mínimo configurado pela clínica (aviso, não bloqueio). */
+  belowMinDown: boolean;
   /** Valor de cada parcela (sem a entrada). */
   installmentValue: number;
   /** Valor total que o paciente paga. */
@@ -84,6 +109,8 @@ export function cashScenario(baseTotal: number, cfg: PaymentConfig): PaymentScen
     label: "À vista (Pix/dinheiro)",
     installments: 1,
     downPayment: 0,
+    instrument: null,
+    belowMinDown: false,
     installmentValue: total,
     total,
     delta: round2(total - baseTotal),
@@ -93,54 +120,60 @@ export function cashScenario(baseTotal: number, cfg: PaymentConfig): PaymentScen
 }
 
 /**
- * Cartão de crédito em N vezes. Se `passCardFeeToPatient`, o valor é
- * "grossed-up" para que a clínica receba o valor base líquido:
- *   total = base / (1 - taxa)
+ * Cartão de crédito em N vezes, com entrada opcional (paga fora do cartão).
+ * Se a taxa é repassada, só a parte no cartão é "grossed-up" para a clínica
+ * receber o valor base líquido:  cartão = financiado / (1 - taxa).
+ * Até `cardInterestFreeUpTo` parcelas a clínica absorve a taxa.
  */
-export function cardScenario(baseTotal: number, installments: number, cfg: PaymentConfig): PaymentScenario {
+export function cardScenario(baseTotal: number, installments: number, cfg: PaymentConfig, downPayment = 0): PaymentScenario {
   const feePct = cardFeeFor(installments, cfg);
-  const total = cfg.passCardFeeToPatient ? round2(baseTotal / (1 - feePct / 100)) : round2(baseTotal);
-  const installmentValue = round2(total / installments);
+  const down = round2(Math.max(0, downPayment));
+  if (down > 0 && down >= baseTotal) throw new Error("A entrada precisa ser menor que o total");
+  const financed = round2(baseTotal - down);
+  const passes = cfg.passCardFeeToPatient && installments > (cfg.cardInterestFreeUpTo ?? 0);
+  const onCard = passes ? round2(financed / (1 - feePct / 100)) : financed;
+  const total = round2(down + onCard);
   return {
     method: "cartao",
-    label: `Cartão em ${installments}x`,
+    label: down > 0 ? `Entrada + cartão em ${installments}x` : `Cartão em ${installments}x`,
     installments,
-    downPayment: 0,
-    installmentValue,
+    downPayment: down,
+    instrument: null,
+    belowMinDown: false,
+    installmentValue: round2(onCard / installments),
     total,
     delta: round2(total - baseTotal),
     ratePct: feePct,
-    clinicNet: round2(total * (1 - feePct / 100)),
+    clinicNet: round2(down + onCard * (1 - feePct / 100)),
   };
 }
 
 /**
- * Parcelamento próprio da clínica (boleto/pix): entrada mínima + N parcelas
- * sem juros. Lança erro se violar a config.
+ * Parcelamento direto com a clínica (boleto, Pix, cheque ou carnê): entrada
+ * opcional + N parcelas sem juros. Entrada abaixo do mínimo da clínica não
+ * bloqueia: vem sinalizada em `belowMinDown` para a tela avisar.
  */
 export function ownInstallmentScenario(
   baseTotal: number,
   installments: number,
   downPayment: number,
   cfg: PaymentConfig,
+  instrument: OwnInstrument | null = null,
 ): PaymentScenario {
   if (installments < 1 || installments > cfg.maxOwnInstallments) {
     throw new Error(`Parcelamento próprio permite de 1 a ${cfg.maxOwnInstallments}x`);
   }
-  const minDown = minimumDownPayment(baseTotal, cfg);
-  if (downPayment + 0.005 < minDown) {
-    const money = `R$ ${minDown.toFixed(2)}`;
-    throw new Error(cfg.minDownPaymentMode === "fixed" ? `Entrada mínima é de ${money}` : `Entrada mínima é ${cfg.minDownPaymentPct}% (${money})`);
-  }
-  if (downPayment > baseTotal) throw new Error("Entrada maior que o total");
-  const remaining = round2(baseTotal - downPayment);
-  const installmentValue = round2(remaining / installments);
+  const down = round2(Math.max(0, downPayment));
+  if (down > baseTotal) throw new Error("Entrada maior que o total");
+  const how = instrument ? INSTRUMENT_LABEL[instrument] : "boleto/pix";
   return {
     method: "boleto",
-    label: `Entrada + ${installments}x no boleto/pix`,
+    label: down > 0 ? `Entrada + ${installments}x no ${how}` : `${installments}x no ${how}, sem entrada`,
     installments,
-    downPayment: round2(downPayment),
-    installmentValue,
+    downPayment: down,
+    instrument,
+    belowMinDown: down + 0.005 < minimumDownPayment(baseTotal, cfg),
+    installmentValue: round2((baseTotal - down) / installments),
     total: round2(baseTotal),
     delta: 0,
     ratePct: 0,
@@ -184,15 +217,62 @@ export function scenarioFromCondition(
   installments: number,
   downPayment: number,
   cfg: PaymentConfig,
+  instrument: OwnInstrument | null = null,
 ): PaymentScenario {
   switch (method) {
     case "avista":
       return cashScenario(baseTotal, cfg);
     case "cartao":
-      return cardScenario(baseTotal, installments, cfg);
+      return cardScenario(baseTotal, installments, cfg, downPayment);
     case "boleto":
-      return ownInstallmentScenario(baseTotal, installments, downPayment, cfg);
+      return ownInstallmentScenario(baseTotal, installments, downPayment, cfg, instrument);
   }
+}
+
+export const scenarioOf = (baseTotal: number, c: PaymentCondition, cfg: PaymentConfig) =>
+  scenarioFromCondition(baseTotal, c.method, c.installments, c.downPayment, cfg, c.instrument ?? null);
+
+/** As 3 condições de partida: à vista, cartão no máximo e parcelado direto com a entrada mínima. */
+export function defaultConditions(baseTotal: number, cfg: PaymentConfig): PaymentCondition[] {
+  return [
+    { method: "avista", installments: 1, downPayment: 0 },
+    { method: "cartao", installments: maxCardInstallments(cfg), downPayment: 0 },
+    { method: "boleto", installments: cfg.maxOwnInstallments, downPayment: minimumDownPayment(baseTotal, cfg) },
+  ];
+}
+
+/** Identidade de uma condição (duas iguais não aparecem repetidas na proposta). */
+export function conditionKey(c: PaymentCondition): string {
+  if (c.method === "avista") return "avista";
+  return [c.method, c.installments, round2(c.downPayment).toFixed(2), c.method === "boleto" ? (c.instrument ?? "") : ""].join(":");
+}
+
+/** Lê condições guardadas em JSON: descarta o que não reconhece, tira repetidas e limita a quantidade. */
+export function parseConditions(raw: unknown): PaymentCondition[] {
+  let list: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const out = new Map<string, PaymentCondition>();
+  for (const x of list as Record<string, unknown>[]) {
+    if (!x || typeof x !== "object") continue;
+    const method = x.method;
+    if (method !== "avista" && method !== "cartao" && method !== "boleto") continue;
+    const n = Math.round(Number(x.installments));
+    const down = Number(x.downPayment);
+    const c: PaymentCondition =
+      method === "avista"
+        ? { method, installments: 1, downPayment: 0 }
+        : { method, installments: Number.isFinite(n) && n >= 1 ? n : 1, downPayment: Number.isFinite(down) && down > 0 ? round2(down) : 0, ...(method === "boleto" && isInstrument(x.instrument) ? { instrument: x.instrument } : {}) };
+    if (!out.has(conditionKey(c))) out.set(conditionKey(c), c);
+    if (out.size >= MAX_CONDITIONS) break;
+  }
+  return [...out.values()];
 }
 
 /** Alerta visual quando o preço praticado sai da tolerância (±10% default). */

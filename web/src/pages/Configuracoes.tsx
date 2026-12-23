@@ -372,6 +372,8 @@ function Pagamento() {
         minDownPaymentPct: form.minDownPaymentPct,
         minDownPaymentFixed: form.minDownPaymentFixed,
         maxOwnInstallments: Math.max(1, Math.round(form.maxOwnInstallments)),
+        cardInterestFreeUpTo: Math.max(0, Math.round(form.cardInterestFreeUpTo)),
+        noResponseDays: Math.max(1, Math.round(form.noResponseDays)),
         proposalValidityDays: Math.max(1, Math.round(form.proposalValidityDays)),
         priceAlertTolerancePct: form.priceAlertTolerancePct,
         followUpAlertDays: Math.max(1, Math.round(form.followUpAlertDays)),
@@ -390,7 +392,7 @@ function Pagamento() {
   return (
     <div className="grid gap-5 lg:grid-cols-2">
       <div className="space-y-5">
-        <Card title="Parcelamento próprio (boleto/pix)">
+        <Card title="Parcelado direto com a clínica (boleto, Pix, cheque ou carnê)">
           <div className="space-y-4">
             <div>
               <span className="mb-1.5 block text-[13px] font-medium text-ink-2">Entrada mínima</span>
@@ -406,7 +408,7 @@ function Pagamento() {
                 )}
               </div>
               <p className="mt-1 text-xs text-mute">
-                Num plano de {brl(example)}, a entrada mínima seria <span className="num">{brl(minDown)}</span>. No “Novo plano” a entrada pode ser digitada em % ou em R$.
+                Num plano de {brl(example)}, a entrada mínima seria <span className="num">{brl(minDown)}</span>. No plano dá para combinar uma entrada menor (ou nenhuma): aparece um aviso, sem bloquear.
               </p>
             </div>
             <Field label="Máximo de parcelas">
@@ -425,6 +427,9 @@ function Pagamento() {
             </Field>
             <Field label="Alerta de preço fora da tabela (± %)" hint="Destaca o item no “Novo plano”.">
               <Input type="number" min={0} max={100} value={form.priceAlertTolerancePct} onChange={(e) => set("priceAlertTolerancePct", num(e.target.value, 100))} className="num" />
+            </Field>
+            <Field label="Sem resposta após vencer (dias)" hint="Depois disso, a proposta aberta conta como não fechada nos relatórios.">
+              <Input type="number" min={1} max={365} value={form.noResponseDays} onChange={(e) => set("noResponseDays", num(e.target.value, 365))} className="num" />
             </Field>
             <Field label="Follow-up após apresentar (dias)" hint="Marca o cartão no Kanban.">
               <Input type="number" min={1} max={90} value={form.followUpAlertDays} onChange={(e) => set("followUpAlertDays", num(e.target.value, 90))} className="num" />
@@ -454,6 +459,11 @@ function Pagamento() {
             <span className="block text-xs text-mute">Ligado: o valor no cartão sobe para a clínica receber o total do plano. Desligado: a clínica absorve a taxa.</span>
           </span>
         </label>
+        {form.passCardFeeToPatient && (
+          <Field label="Sem juros para o paciente até (parcelas)" hint="Até esse número de parcelas a clínica absorve a taxa. 0 = sempre repassa." className="mb-4">
+            <Input type="number" min={0} max={24} value={form.cardInterestFreeUpTo} onChange={(e) => set("cardInterestFreeUpTo", num(e.target.value, 24))} className="num w-28" />
+          </Field>
+        )}
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-xs text-mute">
